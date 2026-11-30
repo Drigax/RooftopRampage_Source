@@ -3,10 +3,10 @@ import { Player } from "./player"
 import { AdvancedDynamicTexture, Grid, Image, GUI3DManager, Button, Control, TextBlock, Ellipse } from "@babylonjs/gui"
 import { Sound } from "@babylonjs/core/Audio"
 import { DeviceType } from "@babylonjs/core/DeviceInput"
-import { Effect } from "@babylonjs/core/materials"
+import { Effect } from "@babylonjs/core/Materials"
 import { PostProcess } from "@babylonjs/core/PostProcesses"
 import { Scene } from "@babylonjs/core/scene"
-import { VirtualJoystick } from "@babylonjs/core/Misc"
+import { VirtualJoystick, Observable } from "@babylonjs/core/Misc"
 import { Vector2, Vector3 } from "@babylonjs/core/Maths"
 
 export class GameUI {
@@ -83,6 +83,9 @@ export class GameUI {
     private _crtShaderEnabled : boolean = false;
     private _shaderToggleTimeout : boolean = false;
     private _shaderToggleTimeoutDuration : number = 333; //duration in ms
+
+    /* Fires with the new state whenever the CRT shader effect is turned on or off. */
+    public readonly onCRTShaderEffectChangedObservable : Observable<boolean> = new Observable<boolean>();
 
     private _noDeviceConnectedText: string = "Press Any Button To Join!";
 
@@ -468,9 +471,14 @@ export class GameUI {
             effect.setFloat("brightness", this._brightness);
             effect.setFloat("vignetteRoundness", this._vignetteRoundness)
         };
-        this.toggleCRTShaderEffect();
+        this.setCRTShaderEffectEnabled(false);
     }
 
+    get crtShaderEffectEnabled(): boolean {
+        return this._crtShaderEnabled;
+    }
+
+    /* Flips the CRT effect, ignoring repeat calls within the debounce window so a held key toggles once. */
     public toggleCRTShaderEffect(): void {
         if (this._shaderToggleTimeout){
             return;
@@ -480,7 +488,11 @@ export class GameUI {
             clearInterval(interval);
             this._shaderToggleTimeout = false;
         }, this._shaderToggleTimeoutDuration);
-        this._crtShaderEnabled = !this._crtShaderEnabled
+        this.setCRTShaderEffectEnabled(!this._crtShaderEnabled);
+    }
+
+    public setCRTShaderEffectEnabled(enabled: boolean): void {
+        this._crtShaderEnabled = enabled;
         if (this._crtShaderEnabled){
             this._screenCurvature.copyFrom(this._screenCurvatureOn);
             this._scanLineOpacity.copyFrom(this._scanLineOpacityOn);
@@ -494,6 +506,7 @@ export class GameUI {
             this._brightness = this._brightnessOff;
             this._vignetteRoundness = this._vignetteRoundnessOff;
         }
+        this.onCRTShaderEffectChangedObservable.notifyObservers(this._crtShaderEnabled);
     }
 }
 

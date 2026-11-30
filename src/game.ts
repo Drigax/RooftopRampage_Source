@@ -86,6 +86,10 @@ export class Game {
         this.canvas = canvas;
         this.resizeCanvas(this.canvas);
         let engine = new Engine(this.canvas);
+        /* index.html provides its own sound switch, so Babylon's default unmute button stays hidden. */
+        if (Engine.audioEngine) {
+            Engine.audioEngine.useCustomUnlockedButton = true;
+        }
         this.engine = engine;
         engine.displayLoadingUI();
 
@@ -380,3 +384,64 @@ export class Game {
 
 const canvas = document.getElementById("renderCanvas");
 var game = new Game(canvas);
+
+/* Page-facing hooks for controls outside the canvas: index.html reads and sets the CRT effect
+   through window.rooftopRampage and listens for "crtshaderchange" events on the canvas. */
+(window as any).rooftopRampage = {
+    isCRTShaderEffectEnabled: (): boolean => game.gameUI.crtShaderEffectEnabled,
+    setCRTShaderEffectEnabled: (enabled: boolean): void => game.gameUI.setCRTShaderEffectEnabled(enabled),
+    isSoundEnabled: (): boolean => isSoundEnabled(),
+    setSoundEnabled: (enabled: boolean): void => setSoundEnabled(enabled)
+};
+const dispatchCRTShaderChange = (enabled: boolean) => {
+    canvas.dispatchEvent(new CustomEvent("crtshaderchange", { detail: { enabled: enabled } }));
+};
+game.gameUI.onCRTShaderEffectChangedObservable.add(dispatchCRTShaderChange);
+/* The constructor sets the initial CRT state before this subscription exists, so announce it once here. */
+dispatchCRTShaderChange(game.gameUI.crtShaderEffectEnabled);
+
+/* Sound: browsers keep the AudioContext suspended until a click, tap or key press on the page.
+   Any such interaction starts audio unless the player muted it, and index.html listens for "soundchange" events on the canvas. */
+const audioEngine = Engine.audioEngine;
+const webAudioAvailable = !!audioEngine && audioEngine.canUseWebAudio;
+let soundMuted = false;
+const isSoundEnabled = (): boolean => webAudioAvailable && !soundMuted && audioEngine.audioContext.state === "running";
+const dispatchSoundChange = () => {
+    canvas.dispatchEvent(new CustomEvent("soundchange", { detail: { enabled: isSoundEnabled() } }));
+};
+/* Resumes the context directly: a refused AudioEngine.unlock() call blocks later unlock() calls until it settles. */
+const resumeAudio = () => {
+    if (webAudioAvailable && audioEngine.audioContext.state !== "running") {
+        audioEngine.audioContext.resume();
+    }
+};
+const setSoundEnabled = (enabled: boolean): void => {
+    if (!webAudioAvailable) {
+        return;
+    }
+    soundMuted = !enabled;
+    audioEngine.setGlobalVolume(enabled ? 1 : 0);
+    if (enabled) {
+        resumeAudio();
+    }
+    dispatchSoundChange();
+};
+if (webAudioAvailable) {
+    audioEngine.audioContext.addEventListener("statechange", () => {
+        if (audioEngine.audioContext.state === "running") {
+            /* Babylon starts sounds that were waiting for the user gesture once it sees the engine unlocked. */
+            audioEngine.unlock();
+        }
+        dispatchSoundChange();
+    });
+    const resumeOnInteraction = () => {
+        if (!soundMuted) {
+            resumeAudio();
+        }
+    };
+    /* Touch presses only count as a user gesture on release, so pointerup and touchend are listened for as well. */
+    ["pointerdown", "pointerup", "touchend", "keydown"].forEach((type) => {
+        document.addEventListener(type, resumeOnInteraction, true);
+    });
+}
+dispatchSoundChange();

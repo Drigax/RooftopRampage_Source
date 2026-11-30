@@ -1,6 +1,6 @@
 import { Game } from "./game"
 
-import { IDisposable, Scene } from "@babylonjs/core/Scene";
+import { IDisposable, Scene } from "@babylonjs/core/scene";
 import { DeviceSource } from "@babylonjs/core/DeviceInput";
 import { Player, Attack, AnimationState } from "./player";
 import { Vector3 } from "@babylonjs/core/Maths";
