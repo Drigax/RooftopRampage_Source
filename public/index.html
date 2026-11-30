@@ -499,6 +499,9 @@ section.moves { margin-bottom: 40px; }
     var SHEETS = ["Sprites/Fighter1.png", "Sprites/Fighter2.png"];
     var CELL = 32, COLS = 8;
     var W = 72, H = 64, FLOOR = 54;
+    var SPRITE_X = 20, WALL_X = W - 10;
+    /* Run frames reach 27 px into the cell, so this offset puts the runner against the wall. */
+    var WALL_RUN_X = WALL_X - SPRITE_X - 27;
 
     /* Button glyphs for each input scheme. Face buttons carry their position: s, e, w, n. */
     var PS_GLYPHS = {
@@ -589,9 +592,9 @@ section.moves { margin-bottom: 40px; }
                   anim: [idle(8), { f: [71, 77], ms: 100, scroll: 4 }] },
                 { name: "WALL RUN", state: "IN AIR", input: [["toward"]], desc: "Jump at a wall and hold toward it to run up. Once per jump.",
                   wall: true,
-                  anim: [idle(4), { f: [29, 36], ms: 80, y: [0, 10], x: [0, 12], ease: "out" },
-                         { f: [18, 27], ms: 50, rep: 2, y: [10, 20], x: [12, 12] },
-                         { f: [30, 36], ms: 70, y: [20, 24], x: [12, 6], ease: "out", flip: true },
+                  anim: [idle(4), { f: [29, 36], ms: 80, y: [0, 10], x: [0, WALL_RUN_X], ease: "out" },
+                         { f: [18, 27], ms: 50, rep: 2, y: [10, 20], x: [WALL_RUN_X, WALL_RUN_X] },
+                         { f: [30, 36], ms: 70, y: [20, 24], x: [WALL_RUN_X, 6], ease: "out", flip: true },
                          { f: [37, 48], ms: 70, y: [24, 0], x: [6, 0], ease: "in", flip: true },
                          { f: [67, 70], ms: 100 }] }
             ]
@@ -725,7 +728,7 @@ section.moves { margin-bottom: 40px; }
         var off = Math.floor(c.scroll) % 8;
         for (var x = -off; x < W; x += 8) { ctx.fillRect(x, FLOOR + 3, 4, 2); ctx.fillRect(x + 4, FLOOR + 7, 4, 2); }
         /* Wall for the wall-run card */
-        var wallX = W - 10;
+        var wallX = WALL_X;
         if (c.move.wall) {
             ctx.fillStyle = "#7e2553"; ctx.fillRect(wallX, 0, W - wallX, FLOOR);
             ctx.fillStyle = "#000000"; ctx.fillRect(wallX, 0, 1, FLOOR);
@@ -733,7 +736,7 @@ section.moves { margin-bottom: 40px; }
             for (var by = 2; by < FLOOR; by += 6) ctx.fillRect(wallX + ((by / 6) % 2 ? 2 : 5), by, 3, 2);
         }
         /* Shadow shrinks with height */
-        var px = 20 + Math.round(f.x);
+        var px = SPRITE_X + Math.round(f.x);
         var lift = Math.round(f.y);
         var sw = Math.max(6, 16 - Math.floor(lift / 3));
         ctx.fillStyle = "rgba(0,0,0,0.35)";
@@ -742,7 +745,8 @@ section.moves { margin-bottom: 40px; }
         var img = sheets[state.fighter];
         if (img.complete && img.naturalWidth) {
             var sx = (f.idx % COLS) * CELL, sy = Math.floor(f.idx / COLS) * CELL;
-            var dy = FLOOR - CELL + 1 - lift;
+            /* Frames put the feet on the cell's last row, so the cell bottom sits on the floor line. */
+            var dy = FLOOR - CELL - lift;
             if (f.flip) {
                 ctx.save(); ctx.translate(px + CELL, dy); ctx.scale(-1, 1);
                 ctx.drawImage(img, sx, sy, CELL, CELL, 0, 0, CELL, CELL);
