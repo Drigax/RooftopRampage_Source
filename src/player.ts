@@ -103,6 +103,7 @@ export class Player implements IDisposable {
     private _canJump: boolean;
     private _grounded: boolean;
     private _canBeHit: boolean;
+    private _gunShotPlayed: boolean = false; /* the current shoot attack has played its gunshot sound */
     private _canWallRun: boolean;
     private _wallRanAlready: boolean;
     private _facingWall: boolean;
@@ -964,6 +965,7 @@ export class Player implements IDisposable {
         this._shootGunAttack.start = function ()
         {
             this.playAnimation();
+            this.player._gunShotPlayed = false;
             this.player._canMove = false;
             this.player._canTransition = false;
             this.player._canBeHit = true;
@@ -974,7 +976,10 @@ export class Player implements IDisposable {
         this._shootGunAttack.update = () => {
             /* if current frame is active frame, make bullet projectile particle */
             if (this._spritePlayer.cellIndex - this._shootGunAttack.from == 3){
-                Player._gunSound.play();
+                if (!this._gunShotPlayed) {
+                    this._gunShotPlayed = true;
+                    Player._gunSound.play();
+                }
             }
         }
         this._shootGunAttack.onAnimationEnd = () => {
@@ -1004,6 +1009,7 @@ export class Player implements IDisposable {
         this._shootGunPos45Attack.start = function ()
         {
             this.playAnimation();
+            this.player._gunShotPlayed = false;
             this.player._canMove = false;
             this.player._canTransition = false;
             this.player._canBeHit = true;
@@ -1014,7 +1020,10 @@ export class Player implements IDisposable {
         this._shootGunPos45Attack.update = () => {
             /* if current frame is active frame, make bullet projectile particle */
             if (this._spritePlayer.cellIndex - this._shootGunPos45Attack.from == 3){
-                Player._gunSound.play();
+                if (!this._gunShotPlayed) {
+                    this._gunShotPlayed = true;
+                    Player._gunSound.play();
+                }
             }
 
         }
@@ -1045,6 +1054,7 @@ export class Player implements IDisposable {
         this._jumpShootGunAttack.start = function ()
         {
             this.playAnimation();
+            this.player._gunShotPlayed = false;
             this.player._canMove = true;
             this.player._canTransition = false;
             this.player._canBeHit = true;
@@ -1057,7 +1067,10 @@ export class Player implements IDisposable {
                 return;
             }
             if (this._spritePlayer.cellIndex - this._jumpShootGunAttack.from == 3){
-                Player._gunSound.play();
+                if (!this._gunShotPlayed) {
+                    this._gunShotPlayed = true;
+                    Player._gunSound.play();
+                }
             }
         }
         this._jumpShootGunAttack.onAnimationEnd = () => {
@@ -1088,6 +1101,7 @@ export class Player implements IDisposable {
         this._jumpShootGunPos45Attack.start = function ()
         {
             this.playAnimation();
+            this.player._gunShotPlayed = false;
             this.player._canMove = true;
             this.player._canTransition = false;
             this.player._canBeHit = true;
@@ -1101,7 +1115,10 @@ export class Player implements IDisposable {
                 return;
             }
             if (this._spritePlayer.cellIndex - this._jumpShootGunPos45Attack.from == 3){
-                Player._gunSound.play();
+                if (!this._gunShotPlayed) {
+                    this._gunShotPlayed = true;
+                    Player._gunSound.play();
+                }
             }
         }
         this._jumpShootGunPos45Attack.onAnimationEnd = () => {
@@ -1132,6 +1149,7 @@ export class Player implements IDisposable {
         this._jumpShootGunNeg45Attack.start = function ()
         {
             this.playAnimation();
+            this.player._gunShotPlayed = false;
             this.player._canMove = true;
             this.player._canTransition = false;
             this.player._canBeHit = true;
@@ -1144,7 +1162,10 @@ export class Player implements IDisposable {
                 return;
             }
             if (this._spritePlayer.cellIndex - this._jumpShootGunNeg45Attack.from == 3){
-                Player._gunSound.play();
+                if (!this._gunShotPlayed) {
+                    this._gunShotPlayed = true;
+                    Player._gunSound.play();
+                }
             }
         }
         this._jumpShootGunNeg45Attack.onAnimationEnd = () => {
