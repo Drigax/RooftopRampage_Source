@@ -1926,9 +1926,9 @@ export class Player implements IDisposable {
         return this._playerIndex;
     }
 
-    /* The inputs menus read: vertical movement (up is positive) and a confirm press (light attack or jump). */
-    public getMenuInput(): { y: number, confirm: boolean } {
-        return { y: this._moveInput.y, confirm: !!(this._lightAttackInput || this._jumpInput) };
+    /* The inputs menus read: movement (right and up are positive) and a confirm press (light attack or jump). */
+    public getMenuInput(): { x: number, y: number, confirm: boolean } {
+        return { x: this._moveInput.x, y: this._moveInput.y, confirm: !!(this._lightAttackInput || this._jumpInput) };
     }
 
     public getStocks(): number {

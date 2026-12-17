@@ -2,15 +2,27 @@
    player cancels. Its state is plain data, so it can be copied, compared and later sent between netplay peers. */
 
 export enum Character {
-    Gunman = 0
+    Gunman = 0,
+    Swordswoman = 1,
+    Bowyer = 2
 }
 
 export enum Level {
     Rooftop = 0
 }
 
+/* The roster in character select order. Characters that are not playable show as locked tiles. */
+export const CHARACTERS: { name: string, playable: boolean }[] = [
+    { name: "GUNMAN", playable: true },
+    { name: "SWORDSWOMAN", playable: false },
+    { name: "BOWYER", playable: false }
+];
+
 /* Palettes per character, indexed by Character. The gunman's palettes are the Fighter1 and Fighter2 sprite sheets. */
-export const CHARACTER_PALETTE_COUNT: number[] = [2];
+export const CHARACTER_PALETTE_COUNT: number[] = [2, 1, 1];
+
+/* Levels in level select order. */
+export const LEVELS: { name: string }[] = [{ name: "ROOFTOP" }];
 
 export interface SessionPlayer {
     character: Character;

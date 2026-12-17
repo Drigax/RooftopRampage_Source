@@ -19,6 +19,9 @@ import { GameUI } from "./ui";
 import { Session } from "./session";
 import { Effects } from "./effects";
 import { PostGameMenu, PostGameOption } from "./postGame";
+import { CharacterSelectMenu } from "./characterSelect";
+import { LevelSelectMenu } from "./levelSelect";
+import { Character } from "./session";
 import { CubeTexture } from "@babylonjs/core/Materials/Textures/cubeTexture";
 import { createAudioEngine, loadSound } from "./audio";
 
@@ -41,10 +44,11 @@ export class Game {
     /* Game end: a player losing their last stock starts GAME_END_DELAY (seconds; 0 is idle), after which the post-game menu opens. */
     static readonly GAME_END_DELAY = 1.5;
     _gameEndTimer = 0;
-    /* The post-game menu while it is open, otherwise null. */
-    postGame: PostGameMenu | null = null;
-    /* Each player's menu input on the previous frame, so the post-game menu reacts to presses rather than held inputs. */
-    _previousMenuInputs: { y: number, confirm: boolean }[] = [];
+    /* The session menu on screen, otherwise null: character select, then level select, then the game; the
+       post-game menu after it. */
+    menu: CharacterSelectMenu | LevelSelectMenu | PostGameMenu | null = null;
+    /* Each player's menu input on the previous frame, so menus react to presses rather than held inputs. */
+    _previousMenuInputs: { x: number, y: number, confirm: boolean }[] = [];
     effects: Effects;
     /* True while "Press ANY BUTTON to start" waits for a key, click, tap or gamepad button. */
     _onTitleScreen = false;
@@ -394,7 +398,7 @@ export class Game {
     private restart(): void {
         console.log("Restarting game!");
         this._gameEndTimer = 0;
-        this.postGame = null;
+        this.menu = null;
         this.players.forEach((player) => {
             player.dispose();
         });
@@ -418,7 +422,7 @@ export class Game {
             this.gameUI.setPlayerScore(index, this.session.players[index].score);
             player.onStockLost.add((stocks) => {
                 this.gameUI.setPlayerStocks(index, stocks);
-                if (stocks === 0 && this._gameEndTimer <= 0 && !this.postGame){
+                if (stocks === 0 && this._gameEndTimer <= 0 && !this.menu){
                     this._gameEndTimer = Game.GAME_END_DELAY;
                 }
             });
@@ -428,30 +432,49 @@ export class Game {
         });
     }
 
-    /* Runs the game end timer, then the post-game menu. */
+    /* Runs the game end timer, then whichever session menu is open. */
     private updateGameEnd(elapsed: number): void {
         if (this._gameEndTimer > 0){
             this._gameEndTimer -= elapsed;
             if (this._gameEndTimer <= 0){
                 this.endGame();
             }
-        } else if (this.postGame){
-            this.updatePostGame(elapsed);
+        } else if (this.menu){
+            this.updateMenu(elapsed);
         }
     }
 
-    /* Reads each human player's menu input: up and down move their cursor, a light attack or jump press selects.
-       CPU players chose Rematch when the menu opened. */
-    private updatePostGame(elapsed: number): void {
-        const menu = this.postGame;
+    private isCpu(index: number): boolean {
+        return !!this.session?.players[index]?.isCpu;
+    }
+
+    /* Opens MENU: CPU players choose at once, and held buttons count as already pressed. */
+    private openMenu(menu: CharacterSelectMenu | LevelSelectMenu | PostGameMenu): void {
+        this.menu = menu;
+        menu.choosers.forEach((index) => {
+            if (this.isCpu(index)){
+                menu.select(index);
+            }
+        });
+        this._previousMenuInputs = this.players.map((player) => player.getMenuInput());
+    }
+
+    /* Reads each human player's menu input. Character select: left and right move, up and down change palette.
+       Level select: left and right move. Post-game: up and down move. A light attack or jump press selects. */
+    private updateMenu(elapsed: number): void {
+        const menu = this.menu;
         this.players.forEach((player, index) => {
-            if (this.session.players[index].isCpu){
+            if (this.isCpu(index) || index >= menu.choices.length){
                 return;
             }
             const input = player.getMenuInput();
             const previous = this._previousMenuInputs[index] || input;
-            if (Math.abs(input.y) >= 0.5 && Math.abs(previous.y) < 0.5){
-                menu.move(index, input.y > 0 ? -1 : 1);
+            const pressed = (axis: "x" | "y") => Math.abs(input[axis]) >= 0.5 && Math.abs(previous[axis]) < 0.5 ? Math.sign(input[axis]) : 0;
+            if (menu instanceof PostGameMenu){
+                if (pressed("y")) menu.move(index, -pressed("y"));
+            } else {
+                if (pressed("x")) menu.move(index, pressed("x"));
+                if (menu instanceof CharacterSelectMenu && pressed("y")) menu.cyclePalette(index, pressed("y"));
             }
             if (input.confirm && !previous.confirm){
                 menu.select(index);
@@ -459,24 +482,66 @@ export class Game {
             this._previousMenuInputs[index] = input;
         });
         menu.tick(elapsed);
-        this.gameUI.updatePostGame(menu, elapsed);
-        const outcome = menu.outcome();
-        if (outcome === PostGameOption.Rematch){
-            this.restart();
-            this.gameUI.showBattleUi();
-        } else if (outcome === PostGameOption.Exit){
-            this.endBattle();
+        const cpu = menu.choices.map((_, index) => this.isCpu(index));
+        if (menu instanceof CharacterSelectMenu){
+            this.gameUI.characterSelectScreen.update(menu, elapsed, cpu);
+            if (menu.allChosen()){
+                menu.choices.forEach((choice, index) => {
+                    this.session.players[index].character = choice.selected as Character;
+                    this.session.players[index].palette = menu.palettes[index];
+                });
+                this.openLevelSelect();
+            }
+        } else if (menu instanceof LevelSelectMenu){
+            this.gameUI.levelSelectScreen.update(menu, elapsed);
+            const level = menu.outcome();
+            if (level !== null){
+                this.session.level = level;
+                this.startBattle();
+            }
+        } else {
+            this.gameUI.postGameScreen.update(menu, elapsed);
+            const outcome = menu.outcome();
+            if (outcome === PostGameOption.Rematch){
+                this.restart();
+                this.gameUI.showBattleUi();
+            } else if (outcome === PostGameOption.CharacterSelect){
+                this._battleMusic?.stop();
+                this._mainMenuMusic?.play();
+                this.openCharacterSelect();
+            } else if (outcome === PostGameOption.Exit){
+                this.endBattle();
+            }
         }
     }
 
-    /* Selects OPTION for the player using the keyboard, who also holds the mouse, or for player 1 when no one does. */
-    public selectPostGameOptionByPointer(option: PostGameOption): void {
-        if (!this.postGame){
+    /* Selects OPTION for the player using the keyboard, who also holds the mouse, or for player 1 when no one does.
+       In level select only the picker's clicks count. */
+    public selectMenuOptionByPointer(option: number): void {
+        if (!this.menu){
             return;
         }
-        const keyboardPlayer = this.devices.findIndex((device, index) => index < this.players.length
-            && !this.session.players[index].isCpu && device.deviceType === DeviceType.Keyboard);
-        this.postGame.select(keyboardPlayer >= 0 ? keyboardPlayer : 0, option);
+        const keyboardPlayer = this.devices.findIndex((device, index) => index < this.menu.choices.length
+            && !this.isCpu(index) && device.deviceType === DeviceType.Keyboard);
+        const player = keyboardPlayer >= 0 ? keyboardPlayer : 0;
+        if (this.menu instanceof LevelSelectMenu && player !== this.menu.picker){
+            return;
+        }
+        this.menu.select(player, option);
+    }
+
+    /* Cursors start on each player's character and palette from the session: the last game's, or the first character for a new session. */
+    private openCharacterSelect(): void {
+        const menu = new CharacterSelectMenu(this.session.players.map((p) => p.character), this.session.players.map((p) => p.palette));
+        this.openMenu(menu);
+        this.gameUI.showCharacterSelect(menu, menu.choices.map((_, index) => this.isCpu(index)));
+    }
+
+    /* The session's level picker chooses, starting on the current level. */
+    private openLevelSelect(): void {
+        const menu = new LevelSelectMenu(this.session.players.length, this.session.levelPicker, this.session.level);
+        this.openMenu(menu);
+        this.gameUI.showLevelSelect(menu, this.isCpu(menu.picker));
     }
 
     /* Records the game in the session and opens the post-game menu: the one player with stocks left wins, otherwise it is a draw. */
@@ -491,42 +556,39 @@ export class Game {
             player.setEnabled(false);
             this.gameUI.setPlayerScore(player.getIndex(), this.session.players[player.getIndex()].score);
         });
-        this.postGame = new PostGameMenu(this.players.length);
-        this.session.players.forEach((sessionPlayer, index) => {
-            if (sessionPlayer.isCpu){
-                this.postGame.select(index, PostGameOption.Rematch);
-            }
-        });
-        /* A held button carries over as already pressed, so only a new press selects. */
-        this._previousMenuInputs = this.players.map((player) => player.getMenuInput());
-        this.gameUI.showPostGame(winner === null ? "DRAW" : "PLAYER " + (winner + 1) + " WINS", this.session, this.postGame);
+        const menu = new PostGameMenu(this.session.players.length);
+        this.openMenu(menu);
+        this.gameUI.showPostGame(winner === null ? "DRAW" : "PLAYER " + (winner + 1) + " WINS", this.session, menu);
     }
 
     /* Starts a session against a CPU player 2, leaving a connected second device unused. */
     public startOnePlayer(): void{
         this._currentMaxPlayers = 1;
         this.session = new Session(this._maxPlayers, this._maxPlayers - this._currentMaxPlayers);
-        this.startBattle();
+        this.inMenu = false;
+        this.openCharacterSelect();
     }
 
     public startTwoPlayer(): void{
         this._currentMaxPlayers = 2;
         this.session = new Session(this._maxPlayers);
-        this.startBattle();
+        this.inMenu = false;
+        this.openCharacterSelect();
     }
 
+    /* Starts the session's next game from level select. */
     private startBattle(): void{
         this.restart();
-        this.inMenu = false;
         this._mainMenuMusic?.stop();
         this.gameUI.showBattleUi();
+        this._battleMusic?.stop();
         this._battleMusic?.play();
     }
 
     /* Ends the session and returns to the main menu, where each connected device has a waiting player again. */
     private endBattle(): void {
         this.session = null;
-        this.postGame = null;
+        this.menu = null;
         this._gameEndTimer = 0;
         this.players.forEach((player) => player.dispose());
         this.players = [];
@@ -607,10 +669,13 @@ createRenderEngine(canvas).then((engine) => {
                 dead: player.isDead(),
                 x: player.getTransform().position.x
             })),
-            showingResult: game.postGame !== null
+            showingResult: game.menu instanceof PostGameMenu
         }),
-        /* A copy of the post-game menu while it is open, otherwise null. */
-        getPostGame: () => game.postGame ? JSON.parse(JSON.stringify(game.postGame)) : null,
+        /* The open session menu, as its screen name plus a copy of its state, or null. */
+        getMenu: () => game.menu ? {
+            screen: game.menu instanceof CharacterSelectMenu ? "characterSelect" : game.menu instanceof LevelSelectMenu ? "levelSelect" : "postGame",
+            ...JSON.parse(JSON.stringify(game.menu))
+        } : null,
         /* Test controls for tools/smoke-test.js: knock a player out, or place one on the stage. */
         debug: {
             knockOut: (index: number): void => game.players[index]?.knockOut(),

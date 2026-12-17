@@ -4,8 +4,9 @@
  * the title -> menu -> one-player match flow with keyboard and mouse input and toggles the CRT effect, once on
  * WebGPU (SwiftShader) and once with ?renderer=webgl. Then checks, on WebGPU, that a mouse click and an emulated
  * gamepad (connected after load, and present from page load) each leave the title screen, and plays a two-player game
- * (keyboard and emulated gamepad) through a lost stock, the getup attack and the game's end, then the post-game menu:
- * a gamepad Rematch with the countdown choosing for the keyboard player, and a keyboard Exit to the main menu.
+ * (keyboard and emulated gamepad): character select, level select by countdown, a lost stock, the getup attack and
+ * the game's end, then the post-game menu (Character select beating Rematch, a locked character, a palette clash,
+ * the loser picking the level) and a keyboard Exit to the main menu.
  *
  * Usage: node tools/smoke-test.js [BUILD_DIR=dist] [SHOT_DIR=smoke-shots]
  *   npm run build && npm run smoke
@@ -134,13 +135,16 @@ function emulateGamepad(presentAtLoad) {
             console.log(`${scenario}, ${step}: frame difference ${diff.toFixed(2)}`);
             if (diff >= SCREEN_CHANGE_THRESHOLD) fail(`${step}: screen changed before any input (difference ${diff.toFixed(2)})`);
         };
-        return { page, canvas, shot, expectChange, waitForChange, expectNoChange, fail };
+        /* Menus poll input once a frame, so keys and buttons are held for several frames. */
+        const holdKey = async (key) => { await page.keyboard.down(key); await page.waitForTimeout(200); await page.keyboard.up(key); await page.waitForTimeout(300); };
+        const getMenu = () => page.evaluate(() => window.rooftopRampage.getMenu());
+        return { page, canvas, shot, expectChange, waitForChange, expectNoChange, fail, holdKey, getMenu };
     };
 
     /* Keyboard: title -> menu -> one-player match -> fighting -> CRT switch, on each renderer. */
     for (const renderer of ["webgpu", "webgl"]) {
         const scenario = `keyboard ${renderer}`;
-        const { page, canvas, shot, expectChange, waitForChange, fail } = await openGame(scenario, null, renderer);
+        const { page, canvas, shot, expectChange, waitForChange, fail, holdKey, getMenu } = await openGame(scenario, null, renderer);
         const name = (step) => `${slug(scenario)}-${step}`;
         const title = await shot(name("1-title"));
         const soundSwitch = () => page.$eval("#soundSwitch", (e) => e.getAttribute("aria-checked"));
@@ -157,7 +161,15 @@ function emulateGamepad(presentAtLoad) {
         if (sessionInMenu !== null) fail(`session: expected none in the menu, got ${JSON.stringify(sessionInMenu)}`);
         const box = await canvas.boundingBox();
         await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.63);
-        await waitForChange("One Player click", menu, name("3-match"));
+        await waitForChange("One Player click", menu, name("3-character-select"));
+        /* Character select, then level select when player 1 is the picker (the CPU picks at once otherwise). */
+        let openMenu = await getMenu();
+        if (openMenu?.screen !== "characterSelect") fail(`One Player: expected character select, got ${JSON.stringify(openMenu)}`);
+        await holdKey("KeyJ");
+        openMenu = await getMenu();
+        if (openMenu?.screen === "levelSelect") await holdKey("KeyJ");
+        openMenu = await getMenu();
+        if (openMenu !== null) fail(`menus: expected the match after level select, got ${JSON.stringify(openMenu)}`);
         const session = await page.evaluate(() => window.rooftopRampage.getSession());
         console.log(`${scenario}, session: ${JSON.stringify(session)}`);
         const sessionPlayers = session?.players || [];
@@ -213,7 +225,13 @@ function emulateGamepad(presentAtLoad) {
     /* Stocks: player 1 loses a stock next to player 2, gets up with the getup attack, then loses the last stock. */
     {
         const scenario = "stocks";
-        const { page, canvas, shot, waitForChange, fail } = await openGame(scenario, emulateGamepad(true));
+        const { page, canvas, shot, waitForChange, fail, holdKey, getMenu } = await openGame(scenario, emulateGamepad(true));
+        const padPress = async (button) => {
+            await page.evaluate((b) => window.__smokePad.press(b, true), button);
+            await page.waitForTimeout(300);
+            await page.evaluate((b) => window.__smokePad.press(b, false), button);
+            await page.waitForTimeout(300);
+        };
         const name = (step) => `${slug(scenario)}-${step}`;
         const state = () => page.evaluate(() => window.rooftopRampage.getMatchState());
         /* Player timers count capped frame time, so headless rendering at 15 fps slows them; poll instead of sleeping. */
@@ -235,7 +253,23 @@ function emulateGamepad(presentAtLoad) {
         const menu = await waitForChange("key press on title", title, name("2-menu"));
         const box = await canvas.boundingBox();
         await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.73);
-        await waitForChange("Two Players click", menu, name("3-match"));
+        await waitForChange("Two Players click", menu, name("3-character-select"));
+        let m = await getMenu();
+        expect("character select opens on the gunman", m?.screen === "characterSelect" && m.choices.every((c) => c.hovered === 0)
+            && m.palettes[0] === 0 && m.palettes[1] === 1, m);
+        /* Player 1 is the gamepad (connected first), player 2 the keyboard. Both confirm; level select's countdown picks. */
+        await padPress(0);
+        await holdKey("KeyJ");
+        m = await getMenu();
+        await shot(name("3-level-select"));
+        expect("level select after both players choose", m?.screen === "levelSelect", m);
+        const menuClosed = async (timeoutMs) => {
+            const deadline = Date.now() + timeoutMs;
+            while ((await getMenu()) !== null && Date.now() < deadline) await page.waitForTimeout(200);
+            return getMenu();
+        };
+        m = await menuClosed(15000);
+        expect("level select countdown starts the game", m === null, m);
         await page.waitForTimeout(2000);
         const session = await page.evaluate(() => window.rooftopRampage.getSession());
         expect("two-player session", session?.players.length === 2 && session.players.every((p) => !p.isCpu), session);
@@ -270,22 +304,40 @@ function emulateGamepad(presentAtLoad) {
         expect("game end", s.showingResult && s.players[0].stocks === 0 && s.players[1].stocks === 1 && result.players[0].score === 0
             && result.players[1].score === 1 && result.levelPicker === 0 && result.gamesPlayed === 1, { ...s, session: result });
 
-        const postGame = () => page.evaluate(() => window.rooftopRampage.getPostGame());
-        let pg = await postGame();
-        expect("post-game menu opens on Rematch", pg?.choices.every((c) => c.hovered === 0 && c.selected === null) && pg.timeLeft > 8, pg);
+        let pg = await getMenu();
+        expect("post-game menu opens on Rematch", pg?.screen === "postGame" && pg.choices.every((c) => c.hovered === 0 && c.selected === null) && pg.timeLeft > 8, pg);
 
-        /* Player 1 (the gamepad) chooses Rematch with A; the countdown chooses the hovered Rematch for player 2. */
-        await page.evaluate(() => window.__smokePad.press(0, true));
-        await page.waitForTimeout(300);
-        await page.evaluate(() => window.__smokePad.press(0, false));
-        pg = await postGame();
+        /* Player 1 (the gamepad) picks Rematch, player 2 (the keyboard) Character select, which wins. */
+        await padPress(0);
+        pg = await getMenu();
         await shot(name("6-post-game"));
         expect("gamepad selects Rematch", pg?.choices[0].selected === 0 && pg.choices[1].selected === null, pg);
-        s = await waitForState((s) => !s.showingResult, 15000);
-        await page.waitForTimeout(1000);
+        await holdKey("KeyS");
+        await holdKey("KeyJ");
+        m = await getMenu();
+        expect("character select beats rematch", m?.screen === "characterSelect" && m.choices.every((c) => c.hovered === 0)
+            && m.palettes[0] === 0 && m.palettes[1] === 1, m);
+
+        /* Player 2 cannot pick the locked swordswoman. Moving onto her one-palette tile resets player 2 to palette 0,
+           which player 2 then confirms on the gunman; player 1 asks for palette 0 as well and is moved to palette 1. */
+        await holdKey("KeyD");
+        await holdKey("KeyJ");
+        m = await getMenu();
+        await shot(name("7-character-select"));
+        expect("locked character cannot be selected", m?.choices[1].hovered === 1 && m.choices[1].selected === null, m);
+        await holdKey("KeyA");
+        await holdKey("KeyJ");
+        await padPress(0);
+        m = await getMenu();
+        const sessionAfterSelect = await page.evaluate(() => window.rooftopRampage.getSession());
+        expect("palettes resolve without a clash", m?.screen === "levelSelect" && m.choosers[0] === 0
+            && sessionAfterSelect.players[0].palette === 1 && sessionAfterSelect.players[1].palette === 0, { menu: m, session: sessionAfterSelect });
+        /* Player 1 lost, so player 1 picks the level. */
+        await padPress(0);
+        m = await menuClosed(3000);
         s = await state();
-        await shot(name("7-rematch"));
-        expect("countdown starts the rematch", !s.showingResult && s.players.every((p) => p.stocks === 2 && !p.dead && p.health === 100), s);
+        await shot(name("8-second-game"));
+        expect("second game starts", m === null && s.players.every((p) => p.stocks === 2 && !p.dead && p.health === 100), s);
 
         /* Second game: player 1 loses both stocks; player 2 (the keyboard) moves down to Exit and confirms with J. */
         await page.evaluate(() => window.rooftopRampage.debug.knockOut(0));
@@ -294,16 +346,15 @@ function emulateGamepad(presentAtLoad) {
         await page.evaluate(() => window.rooftopRampage.debug.knockOut(0));
         s = await waitForState((s) => s.showingResult, 10000);
         expect("second game ends", s.showingResult, s);
-        /* Menus poll input once a frame, so each key is held for several frames. */
-        const tap = async (key) => { await page.keyboard.down(key); await page.waitForTimeout(200); await page.keyboard.up(key); await page.waitForTimeout(200); };
-        await tap("KeyS");
-        pg = await postGame();
-        expect("keyboard moves to Exit", pg?.choices[1].hovered === 1 && pg.choices[1].selected === null, pg);
-        await tap("KeyJ");
+        await holdKey("KeyS");
+        await holdKey("KeyS");
+        pg = await getMenu();
+        expect("keyboard moves to Exit", pg?.choices[1].hovered === 2 && pg.choices[1].selected === null, pg);
+        await holdKey("KeyJ");
         await page.waitForTimeout(1500);
         const afterExit = await page.evaluate(() => window.rooftopRampage.getSession());
         s = await state();
-        await shot(name("8-exit"));
+        await shot(name("9-exit"));
         expect("Exit returns to the main menu", afterExit === null && !s.showingResult && s.players.length === 2, { session: afterExit, ...s });
         await page.close();
     }

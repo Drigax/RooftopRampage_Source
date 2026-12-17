@@ -2,8 +2,11 @@ import { Game } from "./game"
 import { Player } from "./player"
 import { AdvancedDynamicTexture, Grid, Image, GUI3DManager, Button, Control, TextBlock, Ellipse, Rectangle, StackPanel } from "@babylonjs/gui"
 import { PALETTE_COLORS } from "./effects"
-import { PostGameMenu, POST_GAME_OPTIONS, POST_GAME_LABELS } from "./postGame"
+import { PostGameMenu } from "./postGame"
+import { CharacterSelectMenu } from "./characterSelect"
+import { LevelSelectMenu } from "./levelSelect"
 import { Session } from "./session"
+import { PostGameScreen, CharacterSelectScreen, LevelSelectScreen } from "./menuScreens"
 import { StaticSound } from "@babylonjs/core/AudioV2"
 import { loadSound } from "./audio"
 import { DeviceType } from "@babylonjs/core/DeviceInput"
@@ -31,17 +34,10 @@ export class GameUI {
     /* Per player: one pip per stock, filled while the stock remains, and the session's win count. */
     private _stockPips: Rectangle[][] = [];
     private _scoreLabels: TextBlock[] = [];
-    /* Post-game menu: the result, the session score, one row per option with each player's icon on the option they
-       hover, and the countdown. */
-    private _postGamePanel: Rectangle;
-    private _postGameResultLabel: TextBlock;
-    private _postGameScoreLabel: TextBlock;
-    private _postGameOptionLabels: TextBlock[] = [];
-    /* Indexed by option, then player. */
-    private _postGameIcons: Image[][] = [];
-    private _postGameCountdownLabel: TextBlock;
-    /* Seconds since each player selected, for the selection bounce; null before they select. */
-    private _postGameSelectedTime: (number | null)[] = [];
+    /* Session menu screens (src/menuScreens.ts). */
+    postGameScreen: PostGameScreen;
+    characterSelectScreen: CharacterSelectScreen;
+    levelSelectScreen: LevelSelectScreen;
     private _howToPlayControls: Control[] = [];
     private _creditsControls: Control[] = [];
     private _mainMenuButtonGrid: Grid;
@@ -389,7 +385,10 @@ export class GameUI {
             this._battleUiControls.push(row, ...pips, score);
         });
 
-        this.createPostGameMenu();
+        const onClick = (option: number) => this._game.selectMenuOptionByPointer(option);
+        this.postGameScreen = new PostGameScreen(this._guiOverlayTexture, onClick);
+        this.characterSelectScreen = new CharacterSelectScreen(this._guiOverlayTexture, onClick);
+        this.levelSelectScreen = new LevelSelectScreen(this._guiOverlayTexture, onClick);
 
         this._battleUiControls.push(this._playerHealthBarGrid,
             this._player1HealthNameLabel, this._player1HealthBarBorder, this._player1HealthBarFill, this._player1HealthBarBackground,
@@ -425,107 +424,28 @@ export class GameUI {
         }
     }
 
-    private createPostGameMenu(): void {
-        const label = (name: string, fontSize: number, color: string = "white"): TextBlock => {
-            const text = new TextBlock(name, "");
-            text.fontFamily = "PressStart2P";
-            text.fontSize = fontSize;
-            text.color = color;
-            text.outlineColor = "black";
-            text.outlineWidth = 4;
-            return text;
-        };
-        this._postGamePanel = new Rectangle("PostGamePanel");
-        this._postGamePanel.width = "56%";
-        this._postGamePanel.height = "56%";
-        this._postGamePanel.top = "6%";
-        this._postGamePanel.thickness = 4;
-        this._postGamePanel.color = "black";
-        this._postGamePanel.cornerRadius = 8;
-        this._postGamePanel.background = "rgba(20, 24, 48, 0.82)";
-        this._postGamePanel.isVisible = false;
-        this._guiOverlayTexture.addControl(this._postGamePanel);
-
-        const grid = new Grid("PostGameGrid");
-        grid.addRowDefinition(0.24);
-        grid.addRowDefinition(0.14);
-        POST_GAME_OPTIONS.forEach(() => grid.addRowDefinition(0.18));
-        grid.addRowDefinition(0.16);
-        grid.addColumnDefinition(0.18);
-        grid.addColumnDefinition(0.64);
-        grid.addColumnDefinition(0.18);
-        this._postGamePanel.addControl(grid);
-
-        this._postGameResultLabel = label("PostGameResult", 24);
-        grid.addControl(this._postGameResultLabel, 0, 1);
-        this._postGameScoreLabel = label("PostGameScore", 16, "#ffd75e");
-        grid.addControl(this._postGameScoreLabel, 1, 1);
-
-        POST_GAME_OPTIONS.forEach((option, row) => {
-            const optionLabel = label("PostGameOption" + option, 20);
-            optionLabel.text = POST_GAME_LABELS[row];
-            optionLabel.isPointerBlocker = true;
-            optionLabel.hoverCursor = "pointer";
-            optionLabel.onPointerClickObservable.add(() => {
-                this._game.selectPostGameOptionByPointer(option);
-            });
-            grid.addControl(optionLabel, 2 + row, 1);
-            this._postGameOptionLabels.push(optionLabel);
-
-            const icons: Image[] = [];
-            [0, 2].forEach((column, player) => {
-                const icon = new Image("PostGameIcon" + option + "Player" + player);
-                icon.width = "64px";
-                icon.height = "64px";
-                icon.cellWidth = 32;
-                icon.cellHeight = 32;
-                icon.stretch = Image.STRETCH_UNIFORM;
-                grid.addControl(icon, 2 + row, column);
-                icons.push(icon);
-            });
-            this._postGameIcons.push(icons);
-        });
-
-        this._postGameCountdownLabel = label("PostGameCountdown", 16);
-        grid.addControl(this._postGameCountdownLabel, 2 + POST_GAME_OPTIONS.length, 1);
-    }
-
-    /* Opens the post-game menu over the battle HUD with RESULT as its heading; icons show each player's fighter in their palette. */
+    /* Opens the post-game menu over the battle HUD, headed by RESULT. */
     public showPostGame(result: string, session: Session, menu: PostGameMenu): void {
         this.hideGui();
         this.showControls(this._battleUiControls);
-        this.showControls([this._postGamePanel]);
-        this._postGameResultLabel.text = result;
-        this._postGameScoreLabel.text = session.players.map((player) => player.score).join(" - ");
-        this._postGameIcons.forEach((icons) => icons.forEach((icon, player) => {
-            icon.source = "./Sprites/Fighter" + (session.players[player].palette + 1) + ".png";
-        }));
-        this._postGameSelectedTime = menu.choices.map(() => null);
-        this.updatePostGame(menu, 0);
+        this.showControls([this.postGameScreen.panel]);
+        this.postGameScreen.show(result, session, menu);
+        this.postGameScreen.update(menu, 0);
     }
 
-    /* Shows each player's icon on their hovered option, idle while choosing and attacking with a bounce once they select;
-       a selected option's label turns gold. */
-    public updatePostGame(menu: PostGameMenu, elapsed: number): void {
-        const idleFrame = 0;
-        const selectedFrame = 121;
-        menu.choices.forEach((choice, player) => {
-            if (choice.selected !== null) {
-                this._postGameSelectedTime[player] = (this._postGameSelectedTime[player] ?? -elapsed) + elapsed;
-            }
-            const bounce = 1 + 0.5 * Math.max(0, 1 - (this._postGameSelectedTime[player] ?? 1) / 0.25);
-            POST_GAME_OPTIONS.forEach((option, row) => {
-                const icon = this._postGameIcons[row][player];
-                icon.isVisible = choice.hovered === option;
-                icon.cellId = choice.selected === option ? selectedFrame : idleFrame;
-                icon.scaleY = choice.selected === option ? bounce : 1;
-                icon.scaleX = icon.scaleY;
-            });
-        });
-        POST_GAME_OPTIONS.forEach((option, row) => {
-            this._postGameOptionLabels[row].color = menu.choices.some((choice) => choice.selected === option) ? "#ffd75e" : "white";
-        });
-        this._postGameCountdownLabel.text = String(Math.ceil(menu.timeLeft));
+    /* CPU marks players whose choice the CPU makes. */
+    public showCharacterSelect(menu: CharacterSelectMenu, cpu: boolean[]): void {
+        this.hideGui();
+        this.showControls([this.characterSelectScreen.panel]);
+        this.characterSelectScreen.show(menu);
+        this.characterSelectScreen.update(menu, 0, cpu);
+    }
+
+    public showLevelSelect(menu: LevelSelectMenu, pickerIsCpu: boolean): void {
+        this.hideGui();
+        this.showControls([this.levelSelectScreen.panel]);
+        this.levelSelectScreen.show(menu, pickerIsCpu);
+        this.levelSelectScreen.update(menu, 0);
     }
 
     private createHowToPlayMenu(): void {
