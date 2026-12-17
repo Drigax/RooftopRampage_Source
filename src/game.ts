@@ -106,6 +106,8 @@ export class Game {
     recordSessions = false;
     /* The recording of the session in progress, when recordSessions was set as it started. */
     recording: SessionRecording | null = null;
+    /* A recording playing back in real time: its frames replace the devices' input until they run out. */
+    _playback: { recording: SessionRecording, tick: number, divergedAt: number } | null = null;
     /* A menu option clicked since the last tick, sent in that player's next input frame. */
     _pendingPointer: { player: number, option: number } | null = null;
     /* Real time not yet simulated, in seconds; the simulation runs in fixed Player.TICK steps. */
@@ -476,6 +478,7 @@ export class Game {
        after them. SEED starts the simulation's random numbers; netplay peers start from the same seed. */
     public beginSession(humanCount: number, seed: number): void {
         this._currentMaxPlayers = humanCount;
+        this._playback = null;
         this.rngState = seed | 0;
         this.simTick = 0;
         this.phaseSerial = 0;
@@ -566,7 +569,7 @@ export class Game {
             this.players.forEach((player) => player.step());
             return;
         }
-        const frame = inputs || this.sampleInputs();
+        const frame = inputs || (this._playback ? this.nextPlaybackFrame() : this.sampleInputs());
         if (this.phase === SessionPhase.Battle){
             this.battleTick(frame);
         } else if (this.phase === SessionPhase.PostGame){
@@ -577,9 +580,57 @@ export class Game {
         }
         this._previousMenuInputs = frame.map(menuInputOf);
         this.simTick++;
+        if (this._playback && !inputs){
+            this.checkPlaybackTick();
+        }
         if (this.recording){
             this.recording.frames.push(frame.map((input) => input ? { x: input.x, y: input.y, buttons: input.buttons, pointer: input.pointer || 0 } : null));
             this.recording.hashes.push(this.hash());
+        }
+    }
+
+    /* Starts RECORDING from its start and plays it in real time, its input frames in place of the devices; the screens
+       show it as it was played. At the end the simulation pauses on the last tick. */
+    public playRecording(recording: SessionRecording): void {
+        if (recording.version !== RECORDING_VERSION){
+            throw new Error("Recording version " + recording.version + " does not match this build's " + RECORDING_VERSION);
+        }
+        const recordSessions = this.recordSessions;
+        this.recordSessions = false;
+        this.beginSession(recording.humanCount, recording.seed);
+        this.recordSessions = recordSessions;
+        this._playback = { recording, tick: 0, divergedAt: -1 };
+        this.simPaused = false;
+        console.log("Playing a recording of " + recording.frames.length + " ticks (" + (recording.frames.length / 60).toFixed(1) + " s)");
+    }
+
+    /* Stops a playback where it is and returns the input to the devices. */
+    public stopPlayback(): void {
+        this._playback = null;
+    }
+
+    /* The playback's next input frame. */
+    private nextPlaybackFrame(): (PlayerInput | undefined)[] {
+        const playback = this._playback;
+        return playback.recording.frames[playback.tick].map((input) => input || undefined);
+    }
+
+    /* Compares the tick just played with the recording's hash, warning once at the first difference. After the last
+       frame, reports the result and stops; a session still open pauses on its last tick. */
+    private checkPlaybackTick(): void {
+        const playback = this._playback;
+        if (this.session){
+            const expected = playback.recording.hashes?.[playback.tick];
+            if (expected !== undefined && playback.divergedAt < 0 && this.hash() !== expected){
+                playback.divergedAt = playback.tick;
+                console.warn("Playback diverges from the recording at tick " + playback.tick);
+            }
+        }
+        playback.tick++;
+        if (playback.tick >= playback.recording.frames.length){
+            this._playback = null;
+            this.simPaused = !!this.session;
+            console.log("Recording ended" + (playback.divergedAt < 0 ? ", matching every recorded hash" : ", diverging from tick " + playback.divergedAt));
         }
     }
 
@@ -992,7 +1043,10 @@ createRenderEngine(canvas).then((engine) => {
                back paused and returns the hash after each tick. */
             setRecordSessions: (record: boolean): void => { game.recordSessions = record; },
             getRecording: (): SessionRecording | null => game.recording,
-            replay: (recording: SessionRecording): number[] => game.replay(recording)
+            replay: (recording: SessionRecording): number[] => game.replay(recording),
+            /* Plays a recording back in real time on screen; stopPlayback hands input back to the devices. */
+            playRecording: (recording: SessionRecording): void => game.playRecording(recording),
+            stopPlayback: (): void => game.stopPlayback()
         }
     };
     const dispatchCRTShaderChange = (enabled: boolean) => {
