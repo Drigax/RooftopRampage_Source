@@ -4,8 +4,8 @@ import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { Color3, Vector3 } from "@babylonjs/core/Maths/math";
 import { TargetCamera } from "@babylonjs/core/Cameras";
 
-/* Colors per gunman palette: blue for Fighter1, orange for Fighter2. */
-export const PALETTE_COLORS: Color3[] = [new Color3(0.35, 0.6, 1), new Color3(1, 0.5, 0.15)];
+/* Colors per player slot: blue for player 1, orange for player 2. HUD, menu tags and the getup burst use them. */
+export const PLAYER_COLORS: Color3[] = [new Color3(0.35, 0.6, 1), new Color3(1, 0.5, 0.15)];
 
 /* A running effect; update returns false once the effect has finished and disposed itself. */
 interface ActiveEffect {

@@ -1,12 +1,13 @@
 import { Game } from "./game"
 import { Player } from "./player"
 import { AdvancedDynamicTexture, Grid, Image, GUI3DManager, Button, Control, TextBlock, Ellipse, Rectangle, StackPanel } from "@babylonjs/gui"
-import { PALETTE_COLORS } from "./effects"
+import { PLAYER_COLORS } from "./effects"
 import { PostGameMenu } from "./postGame"
 import { CharacterSelectMenu } from "./characterSelect"
 import { LevelSelectMenu } from "./levelSelect"
 import { Session } from "./session"
-import { PostGameScreen, CharacterSelectScreen, LevelSelectScreen } from "./menuScreens"
+import { PostGameScreen, PauseScreen, CharacterSelectScreen, LevelSelectScreen } from "./menuScreens"
+import { PauseMenu } from "./pauseMenu"
 import { StaticSound } from "@babylonjs/core/AudioV2"
 import { loadSound } from "./audio"
 import { DeviceType } from "@babylonjs/core/DeviceInput"
@@ -36,6 +37,7 @@ export class GameUI {
     private _scoreLabels: TextBlock[] = [];
     /* Session menu screens (src/menuScreens.ts). */
     postGameScreen: PostGameScreen;
+    pauseScreen: PauseScreen;
     characterSelectScreen: CharacterSelectScreen;
     levelSelectScreen: LevelSelectScreen;
     private _howToPlayControls: Control[] = [];
@@ -105,6 +107,16 @@ export class GameUI {
 
     private _noDeviceConnectedText: string = "Press Any Button To Join!";
 
+    /* Menu focus: on the main menu and credits screens one button is focused, shown with a gold outline. A stick, the
+       D-pad or W and S move the focus (Game.pollMenuFocus), mouse hover moves it too, and a confirm press or a click
+       activates the button. FOCUS_SERIAL counts screen changes, so Game can ignore a press held over from the last one. */
+    private _focusButtons: { button: Button, activate: () => void }[] = [];
+    private _focusIndex = 0;
+    private _mainMenuFocus: { button: Button, activate: () => void }[] = [];
+    private _creditsFocus: { button: Button, activate: () => void }[] = [];
+    public focusSerial = 0;
+    private static readonly FOCUS_COLOR = "#ffd75e";
+
     constructor (game: Game){
         this._game = game;
         this._guiOverlayTexture = AdvancedDynamicTexture.CreateFullscreenUI(
@@ -129,6 +141,7 @@ export class GameUI {
     }
 
     public hideGui() {
+        this.setFocusButtons([]);
         this._guiOverlayTexture.executeOnAllControls(control =>{
             /* don't hide the root container */
             if (control.parent != null){
@@ -200,7 +213,7 @@ export class GameUI {
         this._onePlayerButton.textBlock.fontFamily = "PressStart2P";
         this._onePlayerButton.color = "transparent";
         this._onePlayerButton.textBlock.color = "black";
-        this._onePlayerButton.onPointerClickObservable.add(() => {
+        this.addFocusButton(this._mainMenuFocus, this._onePlayerButton, () => {
             this._selectSound?.play();
             this._game.startOnePlayer();
         });
@@ -217,7 +230,7 @@ export class GameUI {
         this._twoPlayerButton.textBlock.fontFamily = "PressStart2P";
         this._twoPlayerButton.color = "transparent";
         this._twoPlayerButton.textBlock.color = "black";
-        this._twoPlayerButton.onPointerClickObservable.add(() => {
+        this.addFocusButton(this._mainMenuFocus, this._twoPlayerButton, () => {
             this._selectSound?.play();
             this._game.startTwoPlayer();
         });
@@ -250,7 +263,7 @@ export class GameUI {
         this._creditsButton.textBlock.fontFamily = "PressStart2P";
         this._creditsButton.color = "transparent";
         this._creditsButton.textBlock.color = "black";
-        this._creditsButton.onPointerClickObservable.add(() => {
+        this.addFocusButton(this._mainMenuFocus, this._creditsButton, () => {
             this._selectSound?.play();
             this.showCreditsMenu();
         });
@@ -289,8 +302,81 @@ export class GameUI {
     }
 
     public showMainMenu(): void {
+        const wasShowing = this._focusButtons === this._mainMenuFocus;
+        const index = this._focusIndex;
         this.hideGui();
         this.showControls(this._mainMenuControls);
+        this.setFocusButtons(this._mainMenuFocus, wasShowing ? index : 0);
+    }
+
+    /* Adds BUTTON to the focus list LIST: a click or a confirm press while focused runs ACTIVATE, and the pointer
+       entering it focuses it. */
+    private addFocusButton(list: { button: Button, activate: () => void }[], button: Button, activate: () => void): void {
+        const entry = { button, activate };
+        list.push(entry);
+        button.thickness = 3;
+        button.onPointerClickObservable.add(() => activate());
+        button.onPointerEnterObservable.add(() => {
+            const index = this._focusButtons.indexOf(entry);
+            if (index >= 0 && button.isEnabled) {
+                this._focusIndex = index;
+                this.drawFocus();
+            }
+        });
+    }
+
+    /* Makes LIST the focusable buttons, focusing INDEX, or the next enabled button after it. */
+    private setFocusButtons(list: { button: Button, activate: () => void }[], index: number = 0): void {
+        if (list !== this._focusButtons) {
+            this.focusSerial++;
+        }
+        this._focusButtons = list;
+        this._focusIndex = index;
+        if (list.length > 0 && !list[index]?.button.isEnabled) {
+            this.moveFocus(1);
+        }
+        this.drawFocus();
+    }
+
+    /* Whether a screen with focusable buttons is showing. */
+    get hasFocusButtons(): boolean {
+        return this._focusButtons.length > 0;
+    }
+
+    /* Moves the focus STEP buttons along the list, skipping disabled ones and stopping at the ends. */
+    public moveFocus(step: number): void {
+        let index = this._focusIndex;
+        for (let next = index + step; next >= 0 && next < this._focusButtons.length; next += step) {
+            if (this._focusButtons[next].button.isEnabled) {
+                index = next;
+                break;
+            }
+        }
+        this._focusIndex = index;
+        this.drawFocus();
+    }
+
+    /* Runs the focused button's action when it is enabled. */
+    public activateFocus(): void {
+        const entry = this._focusButtons[this._focusIndex];
+        if (entry && entry.button.isEnabled) {
+            entry.activate();
+        }
+    }
+
+    /* The showing focus screen and its focused button's name, or null. */
+    public getFocus(): { screen: string, button: string } | null {
+        const entry = this._focusButtons[this._focusIndex];
+        if (!entry) {
+            return null;
+        }
+        return { screen: this._focusButtons === this._mainMenuFocus ? "mainMenu" : "credits", button: entry.button.name };
+    }
+
+    private drawFocus(): void {
+        [...this._mainMenuFocus, ...this._creditsFocus].forEach((entry) => {
+            entry.button.color = this._focusButtons[this._focusIndex] === entry ? GameUI.FOCUS_COLOR : "transparent";
+        });
     }
 
     public createBattleUI(): void {
@@ -358,7 +444,7 @@ export class GameUI {
             row.isVertical = false;
             row.height = "100%";
             row.horizontalAlignment = player === 0 ? Control.HORIZONTAL_ALIGNMENT_LEFT : Control.HORIZONTAL_ALIGNMENT_RIGHT;
-            const color = (PALETTE_COLORS[player] || PALETTE_COLORS[0]).toHexString();
+            const color = (PLAYER_COLORS[player] || PLAYER_COLORS[0]).toHexString();
             const pips: Rectangle[] = [];
             for (let stock = 0; stock < Player.STOCKS_PER_GAME; stock++) {
                 const pip = new Rectangle("Player" + (player + 1) + "StockPip" + stock);
@@ -387,6 +473,7 @@ export class GameUI {
 
         const onClick = (option: number) => this._game.selectMenuOptionByPointer(option);
         this.postGameScreen = new PostGameScreen(this._guiOverlayTexture, onClick);
+        this.pauseScreen = new PauseScreen(this._guiOverlayTexture, onClick);
         this.characterSelectScreen = new CharacterSelectScreen(this._guiOverlayTexture, onClick);
         this.levelSelectScreen = new LevelSelectScreen(this._guiOverlayTexture, onClick);
 
@@ -412,7 +499,7 @@ export class GameUI {
 
     /* Fills PLAYER's first STOCKS pips and empties the rest. */
     public setPlayerStocks(player: number, stocks: number): void {
-        const color = (PALETTE_COLORS[player] || PALETTE_COLORS[0]).toHexString();
+        const color = (PLAYER_COLORS[player] || PLAYER_COLORS[0]).toHexString();
         (this._stockPips[player] || []).forEach((pip, stock) => {
             pip.background = stock < stocks ? color : "transparent";
         });
@@ -422,6 +509,15 @@ export class GameUI {
         if (this._scoreLabels[player]) {
             this._scoreLabels[player].text = "WINS " + score;
         }
+    }
+
+    /* Opens the pause menu over the battle HUD. */
+    public showPause(session: Session, menu: PauseMenu): void {
+        this.hideGui();
+        this.showControls(this._battleUiControls);
+        this.showControls([this.pauseScreen.panel]);
+        this.pauseScreen.show(session, menu);
+        this.pauseScreen.update(menu, 0);
     }
 
     /* Opens the post-game menu over the battle HUD, headed by RESULT. */
@@ -497,7 +593,7 @@ export class GameUI {
         this._creditsBackButton.verticalAlignment = Image.VERTICAL_ALIGNMENT_TOP;
         this._creditsBackButton.horizontalAlignment = Image.HORIZONTAL_ALIGNMENT_LEFT;
         this._guiOverlayTexture.addControl(this._creditsBackButton);
-        this._creditsBackButton.onPointerClickObservable.add((evt) => {
+        this.addFocusButton(this._creditsFocus, this._creditsBackButton, () => {
             this._selectSound?.play();
             this.showMainMenu();
         });
@@ -511,6 +607,7 @@ export class GameUI {
     private showCreditsMenu(): void {
         this.hideGui();
         this.showControls(this._creditsControls);
+        this.setFocusButtons(this._creditsFocus);
     }
 
     public updatePlayerDevices(inMenu: boolean){
@@ -529,6 +626,11 @@ export class GameUI {
             this._twoPlayerButton.isEnabled = true;
         } else{
             this._twoPlayerButton.isEnabled = false;
+        }
+        /* Two Players may have just been disabled under the focus. */
+        if (this._focusButtons === this._mainMenuFocus && !this._focusButtons[this._focusIndex].button.isEnabled) {
+            this._focusIndex = 0;
+            this.drawFocus();
         }
     }
 

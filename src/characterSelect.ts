@@ -1,7 +1,9 @@
 import { SelectionMenu } from "./selectionMenu";
 import { CHARACTERS, Character, CHARACTER_PALETTE_COUNT } from "./session";
 
-/* Character select: each player picks a roster tile, left and right, and a palette, up and down. */
+/* Character select: each player picks a roster tile, left and right, and a palette, up and down. Human players never
+   share a character's palette: the first to choose keeps it. A CPU player gives way to humans: while a human hovers or
+   has chosen the CPU's character in the CPU's palette, the CPU shows and gets the next palette no human uses. */
 export class CharacterSelectMenu extends SelectionMenu {
     /* The palette each player asked for, kept as they move between characters. */
     readonly preferred: number[];
@@ -9,10 +11,13 @@ export class CharacterSelectMenu extends SelectionMenu {
        chose that character in it, otherwise the next free palette (the preferred one when none is free). Fixed once the
        player selects. */
     readonly palettes: number[];
+    /* Whether each player is a CPU player, whose palette gives way to human players. */
+    readonly cpu: boolean[];
 
-    /* STARTS and PALETTES are each player's starting character and palette. */
-    constructor(starts: Character[], palettes: number[]) {
+    /* STARTS and PALETTES are each player's starting character and palette; CPU marks the CPU players. */
+    constructor(starts: Character[], palettes: number[], cpu: boolean[]) {
         super(CHARACTERS.length, starts);
+        this.cpu = cpu.slice();
         this.preferred = palettes.slice();
         this.palettes = palettes.slice();
         this.resolvePalettes();
@@ -27,8 +32,8 @@ export class CharacterSelectMenu extends SelectionMenu {
         this.resolvePalettes();
     }
 
-    /* Steps PLAYER's palette by STEP around the hovered character's palettes, skipping palettes another player chose
-       for that character. */
+    /* Steps PLAYER's palette by STEP around the hovered character's palettes, skipping palettes another human player
+       chose for that character. */
     cyclePalette(player: number, step: number): void {
         if (!this.canChoose(player)) {
             return;
@@ -49,25 +54,39 @@ export class CharacterSelectMenu extends SelectionMenu {
         this.resolvePalettes();
     }
 
-    /* Whether a player other than PLAYER chose PLAYER's hovered character in PALETTE. */
+    /* Whether PALETTE of PLAYER's character is unavailable to PLAYER: for a human, another human chose that character
+       in it; for a CPU, a human hovers or chose that character in it. */
     private isTaken(player: number, palette: number): boolean {
         const character = this.choices[player].hovered;
-        return this.choices.some((choice, other) => other !== player && choice.selected === character && this.palettes[other] === palette);
+        const cpu = this.cpu[player];
+        return this.choices.some((choice, other) => other !== player && !this.cpu[other]
+            && (cpu ? choice.hovered === character : choice.selected === character) && this.palettes[other] === palette);
     }
 
-    /* Recomputes the palette of every player still choosing from their preferred palette and the others' selections. */
+    /* Recomputes palettes from the preferred ones: humans still choosing against the humans' selections, then every
+       CPU player, chosen or not, against the humans' hovered and chosen palettes. */
     resolvePalettes(): void {
         this.choices.forEach((choice, player) => {
-            if (choice.selected !== null) {
-                return;
+            if (!this.cpu[player] && choice.selected === null) {
+                this.palettes[player] = this.freePalette(player);
             }
-            const count = CHARACTER_PALETTE_COUNT[choice.hovered];
-            const start = this.preferred[player] < count ? this.preferred[player] : 0;
-            let palette = start;
-            for (let tries = 0; tries < count && this.isTaken(player, palette); tries++) {
-                palette = (palette + 1) % count;
-            }
-            this.palettes[player] = this.isTaken(player, palette) ? start : palette;
         });
+        this.choices.forEach((_, player) => {
+            if (this.cpu[player]) {
+                this.palettes[player] = this.freePalette(player);
+            }
+        });
+    }
+
+    /* PLAYER's preferred palette for its hovered character when free, otherwise the next free one, or the preferred one
+       when none is free (the first palette for a character without the preferred one). */
+    private freePalette(player: number): number {
+        const count = CHARACTER_PALETTE_COUNT[this.choices[player].hovered];
+        const start = this.preferred[player] < count ? this.preferred[player] : 0;
+        let palette = start;
+        for (let tries = 0; tries < count && this.isTaken(player, palette); tries++) {
+            palette = (palette + 1) % count;
+        }
+        return this.isTaken(player, palette) ? start : palette;
     }
 }

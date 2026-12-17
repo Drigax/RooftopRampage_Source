@@ -1,9 +1,12 @@
 #!/usr/bin/env node
 /*
  * Smoke test for a test build (the production bundle with its debug hooks, npm run build:test): serves BUILD_DIR, loads the game in headless Chromium and plays
- * the title -> menu -> one-player match flow with keyboard and mouse input and toggles the CRT effect, once on
- * WebGPU (SwiftShader) and once with ?renderer=webgl. Then checks, on WebGPU, that a mouse click and an emulated
- * gamepad (connected after load, and present from page load) each leave the title screen, and plays a two-player game
+ * the title -> menu -> one-player match flow (with the CPU's palette giving way to player 1's) with keyboard and mouse input and toggles the CRT effect, once on
+ * WebGPU (SwiftShader) and once with ?renderer=webgl; on WebGPU it then pauses (Escape and P), resumes, leaves for
+ * character select and exits to the main menu from the pause menu, confirming with Enter, and starts One Player with
+ * Enter. Then checks, on WebGPU, that a mouse click and an emulated
+ * gamepad (connected after load, and present from page load) each leave the title screen, that the pad alone moves
+ * the main menu's focus (skipping a disabled option), opens and leaves the credits and starts a session, and plays a two-player game
  * (keyboard and emulated gamepad): character select, level select by countdown, a lost stock, the getup attack and
  * the game's end, then the post-game menu (Character select beating Rematch, a locked character, palette clashes
  * resolved while hovering and cycling, the loser picking the level) and a keyboard Exit to the main menu.
@@ -13,7 +16,8 @@
  *
  * Fails (exit 1) on a page error, a failed or 4xx/5xx request, a console error, a sound that fails to
  * load, a step that leaves the canvas unchanged, a SOUND switch that is off after the first key press, a one-player
- * session other than player 1 against a CPU player 2 in the other palette with no score, a stock, getup, game-end
+ * session other than player 1 in palette 1 against a CPU player 2 in palette 0 with no score, fighters not drawn from
+ * their session palette's sheet, a stock, getup, game-end
  * or post-game state other than the expected one, a renderer
  * other than the one requested, or a request to cdn.babylonjs.com (Babylon's runtime GLSL-to-WGSL translators).
  * Headless Chromium starts audio without a user gesture, so gesture unlocking itself needs a real browser.
@@ -165,6 +169,18 @@ function emulateGamepad(presentAtLoad) {
         /* Character select, then level select when player 1 is the picker (the CPU picks at once otherwise). */
         let openMenu = await getMenu();
         if (openMenu?.screen !== "characterSelect") fail(`One Player: expected character select, got ${JSON.stringify(openMenu)}`);
+        /* The CPU chose the gunman in palette 1 at once. Hovering that palette moves the CPU to the free palette 0,
+           moving off gives it palette 1 back, and choosing it keeps the CPU on palette 0. */
+        const cpuYields = async (step, key, human, cpu) => {
+            await holdKey(key);
+            const m = await getMenu();
+            const ok = m?.palettes[0] === human && m.palettes[1] === cpu;
+            console.log(`${scenario}, ${step}: ${ok ? "ok" : "FAILED"} ${JSON.stringify(m?.palettes)}`);
+            if (!ok) fail(`${step}: expected palettes [${human}, ${cpu}], got ${JSON.stringify(m)}`);
+        };
+        await cpuYields("the CPU gives way to a hovered palette", "KeyW", 1, 0);
+        await cpuYields("the CPU takes its palette back", "KeyS", 0, 1);
+        await cpuYields("the CPU gives way again", "KeyW", 1, 0);
         await holdKey("KeyJ");
         openMenu = await getMenu();
         if (openMenu?.screen === "levelSelect") await holdKey("KeyJ");
@@ -174,16 +190,17 @@ function emulateGamepad(presentAtLoad) {
         console.log(`${scenario}, session: ${JSON.stringify(session)}`);
         const sessionPlayers = session?.players || [];
         if (sessionPlayers.length !== 2 || sessionPlayers[0].isCpu || !sessionPlayers[1].isCpu
-            || sessionPlayers[0].palette === sessionPlayers[1].palette || sessionPlayers.some((p) => p.score !== 0)) {
-            fail(`session: expected player 1 against a CPU player 2 in another palette, scores 0; got ${JSON.stringify(session)}`);
+            || sessionPlayers[0].palette !== 1 || sessionPlayers[1].palette !== 0 || sessionPlayers.some((p) => p.score !== 0)) {
+            fail(`session: expected player 1 in palette 1 against a CPU player 2 in palette 0, scores 0; got ${JSON.stringify(session)}`);
         }
         /* Let the match intro settle so the play check measures player movement. */
         await page.waitForTimeout(2000);
-        /* Both fighters are drawn: each sprite visible and standing on its player's simulation position. */
+        /* Both fighters are drawn: each sprite visible, standing on its player's simulation position, from its session palette's sheet. */
         const views = await page.evaluate(() => ({ views: window.rooftopRampage.debug.getPlayerViews(), state: window.rooftopRampage.getMatchState() }));
-        const drawn = views.views.length === 2 && views.views.every((v, i) => v.visible && Math.abs(v.x - views.state.players[i].x) < 0.001);
-        console.log(`${scenario}, fighters drawn: ${drawn ? "ok" : "FAILED"} ${JSON.stringify(views.views.map((v) => ({ visible: v.visible, x: v.x, y: v.y })))}`);
-        if (!drawn) fail(`fighters: expected both sprites visible at their players' positions, got ${JSON.stringify(views)}`);
+        const drawn = views.views.length === 2 && views.views.every((v, i) => v.visible && Math.abs(v.x - views.state.players[i].x) < 0.001
+            && v.sheet === `GunmanPalette${sessionPlayers[i].palette}SpriteManager`);
+        console.log(`${scenario}, fighters drawn: ${drawn ? "ok" : "FAILED"} ${JSON.stringify(views.views.map((v) => ({ visible: v.visible, x: v.x, y: v.y, sheet: v.sheet })))}`);
+        if (!drawn) fail(`fighters: expected both sprites visible at their players' positions in their session palettes, got ${JSON.stringify(views)}`);
         const match = await shot(name("3-match"));
 
         for (let round = 0; round < 3; round++) {
@@ -200,6 +217,45 @@ function emulateGamepad(presentAtLoad) {
 
         await page.click("#crtSwitch");
         await waitForChange("CRT switch", fought, name("5-crt"));
+
+        if (renderer === "webgpu") {
+            /* Pause: Escape opens the pause menu with the fighters frozen, Escape resumes, Character select leaves the
+               game for character select, and P then Exit returns to the main menu. */
+            const pauseStep = (step, ok, detail) => {
+                console.log(`${scenario}, ${step}: ${ok ? "ok" : "FAILED"} ${JSON.stringify(detail)}`);
+                if (!ok) fail(`${step}: ${JSON.stringify(detail)}`);
+            };
+            const xs = () => page.evaluate(() => window.rooftopRampage.getMatchState().players.map((p) => p.x));
+            await holdKey("Escape");
+            let m = await getMenu();
+            const frozen = await xs();
+            await page.waitForTimeout(600);
+            const later = await xs();
+            await shot(name("6-paused"));
+            pauseStep("Escape pauses on Resume", m?.screen === "pause" && m.choices[0].hovered === 0, m);
+            pauseStep("fighters frozen while paused", frozen.every((x, i) => x === later[i]), { frozen, later });
+            await holdKey("Escape");
+            m = await getMenu();
+            pauseStep("Escape resumes", m === null, m);
+            await holdKey("Escape");
+            await holdKey("KeyS");
+            await holdKey("Enter");
+            m = await getMenu();
+            pauseStep("Character select (Enter) leaves the game", m?.screen === "characterSelect", m);
+            await holdKey("Enter");
+            if ((await getMenu())?.screen === "levelSelect") await holdKey("KeyJ");
+            m = await getMenu();
+            pauseStep("back in a game", m === null, m);
+            await holdKey("KeyP");
+            await holdKey("KeyS");
+            await holdKey("KeyS");
+            await holdKey("Enter");
+            const after = await page.evaluate(() => ({ session: window.rooftopRampage.getSession(), focus: window.rooftopRampage.getMenuFocus() }));
+            pauseStep("P then Exit (Enter) returns to the main menu", after.session === null && after.focus?.screen === "mainMenu", after);
+            await holdKey("Enter");
+            m = await getMenu();
+            pauseStep("Enter on One Player starts a session", m?.screen === "characterSelect", m);
+        }
         await page.close();
     }
 
@@ -216,7 +272,7 @@ function emulateGamepad(presentAtLoad) {
     /* Gamepads: an emulated standard pad, connected after load or present from page load, leaves the title on button A. */
     for (const presentAtLoad of [false, true]) {
         const scenario = presentAtLoad ? "gamepad present at load" : "gamepad connected after load";
-        const { page, shot, waitForChange, expectNoChange } = await openGame(scenario, emulateGamepad(presentAtLoad));
+        const { page, shot, waitForChange, expectNoChange, fail } = await openGame(scenario, emulateGamepad(presentAtLoad));
         const title = await shot(`${slug(scenario)}-1-title`);
         await page.waitForTimeout(1000);
         await expectNoChange("title held without input", title, await shot(`${slug(scenario)}-2-held`));
@@ -224,6 +280,34 @@ function emulateGamepad(presentAtLoad) {
         await page.waitForTimeout(300);
         await page.evaluate(() => window.__smokePad.press(0, false));
         await waitForChange("button A on title", title, `${slug(scenario)}-3-menu`);
+        if (presentAtLoad) {
+            /* The pad alone walks the main menu: D-pad down skips the disabled Two Players to Credits, A opens the credits
+               on Back, A returns to the main menu on One Player, and A starts a one-player session. */
+            const pad = async (button) => {
+                await page.evaluate((b) => window.__smokePad.press(b, true), button);
+                await page.waitForTimeout(300);
+                await page.evaluate((b) => window.__smokePad.press(b, false), button);
+                await page.waitForTimeout(300);
+            };
+            const focusStep = async (step, button, expected) => {
+                if (button !== null) await pad(button);
+                const focus = await page.evaluate(() => window.rooftopRampage.getMenuFocus());
+                const ok = focus?.screen === expected[0] && focus.button === expected[1];
+                console.log(`${scenario}, ${step}: ${ok ? "ok" : "FAILED"} ${JSON.stringify(focus)}`);
+                if (!ok) fail(`${step}: expected ${expected.join(" on ")}, got ${JSON.stringify(focus)}`);
+            };
+            await focusStep("main menu opens on One Player", null, ["mainMenu", "Button_OnePlayer"]);
+            await focusStep("D-pad down skips disabled Two Players", 13, ["mainMenu", "Button_Credits"]);
+            await focusStep("A opens credits on Back", 0, ["credits", "CreditsBackButton"]);
+            await shot(`${slug(scenario)}-4-credits`);
+            await focusStep("A returns to the main menu", 0, ["mainMenu", "Button_OnePlayer"]);
+            await focusStep("D-pad up stays on One Player", 12, ["mainMenu", "Button_OnePlayer"]);
+            await pad(0);
+            const m = await page.evaluate(() => window.rooftopRampage.getMenu());
+            const ok = m?.screen === "characterSelect";
+            console.log(`${scenario}, A starts One Player: ${ok ? "ok" : "FAILED"} ${JSON.stringify(m?.screen)}`);
+            if (!ok) fail(`A on One Player: expected character select, got ${JSON.stringify(m)}`);
+        }
         await page.close();
     }
 

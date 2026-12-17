@@ -10,7 +10,7 @@ import { DualShockButton } from "@babylonjs/core/Gamepads/dualShockGamepad";
 import { Game } from "./game"
 import { loadSound } from "./audio"
 import { SimReader, SimWriter } from "./simState";
-import { PALETTE_COLORS } from "./effects"
+import { PLAYER_COLORS } from "./effects"
 
 
 class AnimationStateBase {
@@ -64,7 +64,11 @@ export enum InputButton {
     Dash = 2,
     Light = 4,
     Heavy = 8,
-    SwitchGun = 16
+    SwitchGun = 16,
+    /* Read by the session, never by the fighter: pauses a one-player battle. */
+    Pause = 32,
+    /* Read by the menus, never by the fighter: selects, like light attack and jump. Enter on the keyboard. */
+    Confirm = 64
 }
 
 /* One player's input for one tick: stick axes as integers in [-127, 127] (right and up positive), button bits, and
@@ -1437,7 +1441,7 @@ export class Player implements IDisposable {
             this._canWallRun = false;
             this._faceOpponent();
             if (!Player.presentationMuted) {
-                this._game.effects.getupBurst(this._position, this._flipped, PALETTE_COLORS[this._palette] || PALETTE_COLORS[0]);
+                this._game.effects.getupBurst(this._position, this._flipped, PLAYER_COLORS[this._playerIndex] || PLAYER_COLORS[0]);
             }
         };
         this._getupAttack.onAnimationEnd = () => {
@@ -1563,9 +1567,34 @@ export class Player implements IDisposable {
             this._lightAttackInput, this._heavyAttackInput, this._switchGunInput] as const;
         this._updateInput();
         const input = encodeInput(this._moveInput.x, this._moveInput.y, this._jumpInput, this._dashInput, this._lightAttackInput, this._heavyAttackInput, this._switchGunInput);
+        if (this._isPausePressed()) {
+            input.buttons |= InputButton.Pause;
+        }
+        if (this._deviceSource?.deviceType === DeviceType.Keyboard && !!this._deviceSource.getInput(13)) {
+            input.buttons |= InputButton.Confirm;
+        }
         this._moveInput.copyFromFloats(saved[0], saved[1], saved[2]);
         [, , , this._jumpInput, this._dashInput, this._lightAttackInput, this._heavyAttackInput, this._switchGunInput] = saved;
         return input;
+    }
+
+    /* Escape or P on the keyboard; Start, Options or + (button 9 on every standard-mapped gamepad). Touch has no pause. */
+    private _isPausePressed(): boolean {
+        const device = this._deviceSource;
+        if (!device) {
+            return false;
+        }
+        switch (device.deviceType) {
+            case DeviceType.Keyboard:
+                return !!device.getInput(27) || !!device.getInput(80);
+            case DeviceType.Xbox:
+            case DeviceType.DualShock:
+            case DeviceType.Switch:
+            case DeviceType.Generic:
+                return device.getInput(9) > 0.5;
+            default:
+                return false;
+        }
     }
 
     private _applyInput(input: PlayerInput): void {
@@ -2123,7 +2152,6 @@ export class Player implements IDisposable {
         return this._playerIndex;
     }
 
-    /* The inputs menus read: movement (right and up are positive) and a confirm press (light attack or jump). */
     /* Shows the player in PALETTE, replacing the sprite when the palette changes. Presentation only. */
     public setPalette(palette: number): void {
         if (palette === this._palette) {
@@ -2140,7 +2168,7 @@ export class Player implements IDisposable {
     /* The sprite as drawn: visibility, world position, frame, palette, and how many sprites its manager holds. */
     public getViewState() {
         const s = this._spritePlayer;
-        return { visible: s.isVisible, x: s.position.x, y: s.position.y, z: s.position.z, cell: s.cellIndex, palette: this._palette,
+        return { visible: s.isVisible, x: s.position.x, y: s.position.y, z: s.position.z, cell: s.cellIndex, palette: this._palette, sheet: s.manager.name,
             managerSprites: s.manager.sprites.length, managerSpriteVisible: s.manager.sprites.indexOf(s) >= 0, size: s.width + "x" + s.height };
     }
 

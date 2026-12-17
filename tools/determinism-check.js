@@ -8,10 +8,11 @@
  *   2. a snapshot saved, restored and saved again gives the same bytes;
  *   3. the scripted menu presses reach a game;
  *   4. replaying TICKS ticks from the session's start gives the same state hash on every tick;
- *   5. rollbacks (run ahead on wrong inputs, restore the earlier snapshot, re-run on the right ones) end on the same
- *      hash as the straight run: one from the menus across the start of the game, one in the game;
- *   6. the run had hits in it (some player lost health), so the check covered combat;
- *   7. knocking out the CPU's two stocks decides the result in the simulation, player 1 winning, on the same tick
+ *   5. a pause press in the game opens the pause menu with the players frozen, and a second press resumes;
+ *   6. rollbacks (run ahead on wrong inputs, restore the earlier snapshot, re-run on the right ones) end on the same
+ *      hash as the straight run: one from the menus across the start of the game, one across the pause, one later;
+ *   7. the run had hits in it (some player lost health), so the check covered combat;
+ *   8. knocking out the CPU's two stocks decides the result in the simulation, player 1 winning, on the same tick
  *      and with the same hash in two runs from the same snapshot, and a Rematch press in the post-game menu starts
  *      the next game with the win recorded.
  *
@@ -35,6 +36,9 @@ function checkInPage(ticks) {
     const debug = rr.debug;
     const SEED = 42;
     const LIGHT = 4;
+    const PAUSE = 32;
+    const PAUSE_AT = 200;
+    const RESUME_AT = 260;
     const MENU_TICKS = 30;
     const idle = { x: 0, y: 0, buttons: 0 };
     const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
@@ -53,6 +57,11 @@ function checkInPage(ticks) {
     for (let i = 0; i < ticks; i++) {
         if (i < MENU_TICKS) {
             script.push(i === 5 || i === 15 ? { x: 0, y: 0, buttons: LIGHT } : idle);
+            continue;
+        }
+        /* Pause on PAUSE_AT, stay idle on the pause menu, and press pause again on RESUME_AT to resume. */
+        if (i >= PAUSE_AT && i <= RESUME_AT) {
+            script.push(i === PAUSE_AT || i === RESUME_AT ? { x: 0, y: 0, buttons: PAUSE } : idle);
             continue;
         }
         if (i % 12 === 0) {
@@ -93,7 +102,14 @@ function checkInPage(ticks) {
     results.phaseAfterMenus = debug.getPhase();
     const battleStart = debug.saveSim();
     const healthAtStart = rr.getMatchState().players.map((p) => p.health + p.stocks * 100000);
-    run(script, MENU_TICKS, ticks, straight);
+    run(script, MENU_TICKS, PAUSE_AT + 5, straight);
+    const pausedAt = rr.getMatchState().players.map((p) => p.x);
+    results.phaseInPause = debug.getPhase();
+    run(script, PAUSE_AT + 5, RESUME_AT - 5, straight);
+    results.stillInPause = same(pausedAt, rr.getMatchState().players.map((p) => p.x)) && debug.getPhase() === "Paused";
+    run(script, RESUME_AT - 5, RESUME_AT + 5, straight);
+    results.phaseAfterResume = debug.getPhase();
+    run(script, RESUME_AT + 5, ticks, straight);
     results.combat = rr.getMatchState().players.some((p, i) => p.health + p.stocks * 100000 < healthAtStart[i]);
     results.playersAtEnd = rr.getMatchState().players;
 
@@ -102,7 +118,7 @@ function checkInPage(ticks) {
     run(script, 0, ticks, replay);
     results.replayDivergedAt = straight.findIndex((h, i) => h !== replay[i]);
 
-    results.rollbacks = [10, Math.floor((MENU_TICKS + ticks) / 2)].map((split) => {
+    results.rollbacks = [10, PAUSE_AT - 10, Math.floor((MENU_TICKS + ticks) / 2)].map((split) => {
         debug.loadSim(start);
         run(script, 0, split);
         const checkpoint = debug.saveSim();
@@ -164,6 +180,8 @@ function checkInPage(ticks) {
         check(r.roundTrip, "a restored snapshot saves different bytes");
         console.log(`phase after the menu presses: ${r.phaseAfterMenus}`);
         check(r.phaseAfterMenus === "Battle", `the menu presses did not reach a game (phase ${r.phaseAfterMenus})`);
+        console.log(`pause: ${r.phaseInPause} after the pause press, frozen while paused: ${r.stillInPause}, ${r.phaseAfterResume} after the second press`);
+        check(r.phaseInPause === "Paused" && r.stillInPause && r.phaseAfterResume === "Battle", "pause: expected Paused with the players frozen, then Battle after the second press");
         console.log(`replay of ${ticks} ticks: ${r.replayDivergedAt < 0 ? "same hash on every tick" : `diverged at tick ${r.replayDivergedAt}`}`);
         check(r.replayDivergedAt < 0, `replay diverged at tick ${r.replayDivergedAt}`);
         r.rollbacks.forEach((b) => {

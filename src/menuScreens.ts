@@ -1,8 +1,9 @@
 import { AdvancedDynamicTexture, Grid, Image, Rectangle, TextBlock, Control } from "@babylonjs/gui";
-import { PALETTE_COLORS } from "./effects";
+import { PLAYER_COLORS } from "./effects";
 import { Session, CHARACTERS, Character, LEVELS } from "./session";
 import { SelectionMenu } from "./selectionMenu";
 import { PostGameMenu, POST_GAME_LABELS } from "./postGame";
+import { PauseMenu, PAUSE_LABELS } from "./pauseMenu";
 import { CharacterSelectMenu } from "./characterSelect";
 import { LevelSelectMenu } from "./levelSelect";
 
@@ -14,7 +15,7 @@ const ICON_SELECTED_FRAME = 121;
 
 /* Player slot colors, matching the health bars. */
 function playerColor(player: number): string {
-    return (PALETTE_COLORS[player] || PALETTE_COLORS[0]).toHexString();
+    return (PLAYER_COLORS[player] || PLAYER_COLORS[0]).toHexString();
 }
 
 function label(name: string, fontSize: number, text: string = "", color: string = "white"): TextBlock {
@@ -66,7 +67,7 @@ function fighterSheet(character: Character, palette: number): string {
 /* Clicks the screens report: the option clicked. */
 export type OptionClickHandler = (option: number) => void;
 
-/* Base for the three screens: one panel, a countdown and the per-player selection bounce. */
+/* Base for the session menu screens: one panel, a countdown and the per-player selection bounce. */
 abstract class MenuScreen {
     readonly panel: Rectangle;
     protected countdown: TextBlock;
@@ -158,6 +159,47 @@ export class PostGameScreen extends MenuScreen {
             optionLabel.color = menu.choices.some((choice) => choice.selected === option) ? GOLD : "white";
         });
         this.updateCountdown(menu);
+    }
+}
+
+/* Pause: PAUSED, then Resume / Character select / Exit with the pausing player's icon on the option they hover. */
+export class PauseScreen extends MenuScreen {
+    private _options: TextBlock[] = [];
+    private _icons: Image[] = [];
+
+    constructor(texture: AdvancedDynamicTexture, onClick: OptionClickHandler) {
+        super(texture, "PausePanel", "50%", "56%");
+        const layout = grid("PauseGrid", [0.25, ...PAUSE_LABELS.map(() => 0.25)], [0.2, 0.6, 0.2]);
+        this.panel.addControl(layout);
+        layout.addControl(label("PauseTitle", 24, "PAUSED"), 0, 1);
+        PAUSE_LABELS.forEach((text, option) => {
+            const optionLabel = label("PauseOption" + option, 18, text);
+            this.clickable(optionLabel, option, onClick);
+            layout.addControl(optionLabel, 1 + option, 1);
+            this._options.push(optionLabel);
+            const icon = fighterIcon("PauseIcon" + option, "56px");
+            layout.addControl(icon, 1 + option, 0);
+            this._icons.push(icon);
+        });
+    }
+
+    show(session: Session, menu: PauseMenu): void {
+        const player = session.players[menu.player];
+        this._icons.forEach((icon) => { icon.source = fighterSheet(player.character, player.palette); });
+        this.resetBounce(menu);
+    }
+
+    update(menu: PauseMenu, elapsed: number): void {
+        const choice = menu.choices[menu.player];
+        const scale = this.bounce(menu, menu.player, elapsed);
+        this._icons.forEach((icon, option) => {
+            icon.isVisible = choice.hovered === option;
+            icon.cellId = choice.selected === option ? ICON_SELECTED_FRAME : ICON_IDLE_FRAME;
+            icon.scaleX = icon.scaleY = choice.selected === option ? scale : 1;
+        });
+        this._options.forEach((optionLabel, option) => {
+            optionLabel.color = choice.selected === option ? GOLD : "white";
+        });
     }
 }
 
