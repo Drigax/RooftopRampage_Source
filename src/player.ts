@@ -54,8 +54,9 @@ export class Attack extends AnimationState {
     damage: number;
     ignoresInvulnerability = false; /* does this attack hit a player who cannot be hit, such as one mid-dash or in hitstun? */
     minSeparation = 0; /* when nonzero, the player hit ends up at least this far from the attacker once hitstun ends */
+    superArmor = false; /* hits during startup and active frames deal damage without hitstun or knockback */
     hitsOncePerUse = false; /* does this attack hit each player at most once per use? */
-    playersHit: Player[] = []; /* players this use has hit, for hitsOncePerUse; the attack's start clears it */
+    playersHit: Player[] = []; /* players this use has hit, for hitsOncePerUse and armored targets; cleared when the attack starts */
 }
 
 /* Buttons in an input frame. */
@@ -63,8 +64,8 @@ export enum InputButton {
     Jump = 1,
     Dash = 2,
     Light = 4,
-    Heavy = 8,
-    SwitchGun = 16,
+    Medium = 8,
+    Heavy = 16,
     /* Read by the session, never by the fighter: pauses a one-player battle. */
     Pause = 32,
     /* Read by the menus, never by the fighter: selects. J, Space or Enter on the keyboard, the bottom face button on a
@@ -83,13 +84,13 @@ export interface PlayerInput {
     pointer?: number;
 }
 
-export function encodeInput(x: number, y: number, jump: boolean, dash: boolean, light: boolean, heavy: boolean, switchGun: boolean): PlayerInput {
+export function encodeInput(x: number, y: number, jump: boolean, dash: boolean, light: boolean, medium: boolean, heavy: boolean): PlayerInput {
     const axis = (v: number) => Math.max(-127, Math.min(127, Math.round(v * 127)));
     return {
         x: axis(x),
         y: axis(y),
         buttons: (jump ? InputButton.Jump : 0) | (dash ? InputButton.Dash : 0) | (light ? InputButton.Light : 0)
-            | (heavy ? InputButton.Heavy : 0) | (switchGun ? InputButton.SwitchGun : 0)
+            | (medium ? InputButton.Medium : 0) | (heavy ? InputButton.Heavy : 0)
     };
 }
 
@@ -155,8 +156,8 @@ export class Player implements IDisposable {
     protected _jumpInput: boolean;
     protected _dashInput: boolean;
     protected _lightAttackInput: boolean;
-    protected _heavyAttackInput: boolean;
-    protected _switchGunInput: boolean;
+    protected _mediumInput: boolean;
+    protected _heavyInput: boolean;
 
     get deviceSource(): DeviceSource<any>{
         return this._deviceSource;
@@ -179,6 +180,7 @@ export class Player implements IDisposable {
     private _grounded: boolean;
     private _canBeHit: boolean;
     private _gunShotPlayed: boolean = false; /* the current shoot attack has played its gunshot sound */
+    private _pendingShot = -1; /* attackTable index of the grounded shot the draw animation leads into */
     private _canWallRun: boolean;
     private _wallRanAlready: boolean;
     private _facingWall: boolean;
@@ -189,7 +191,6 @@ export class Player implements IDisposable {
     private _ammoCount: number;
     protected _currentAnimation: AnimationState;
     protected _flipped: boolean = false; /* true means that the player is facing left (-X), false means the player is facing right (+X) */
-    protected _gunDrawn: boolean = false;
     private _health: number;
     /* Health per stock, in integer points; damage is whole points, so health stays an integer. */
     public static readonly MAX_HEALTH = 10000;
@@ -267,15 +268,8 @@ export class Player implements IDisposable {
     protected _hitAnimation: AnimationState = new AnimationState();
     protected _landAnimation: AnimationState = new AnimationState();
     protected _dashAnimation: AnimationState = new AnimationState();
-    protected _idleGunAnimation: AnimationState = new AnimationState();
-    protected _runGunAnimation: AnimationState = new AnimationState();
-    protected _jumpGunAnimation: AnimationState = new AnimationState();
-    protected _fallGunAnimation: AnimationState = new AnimationState();
-    protected _hitGunAnimation: AnimationState = new AnimationState();
-    protected _landGunAnimation: AnimationState = new AnimationState();
-    protected _dashGunAnimation: AnimationState = new AnimationState();
-    protected _switchGunAnimation: AnimationState = new AnimationState();
-    protected _switchGunReverseAnimation: AnimationState = new AnimationState();
+    protected _drawGunAnimation: AnimationState = new AnimationState();
+    protected _holsterGunAnimation: AnimationState = new AnimationState();
     protected _wallRunAnimation: AnimationState = new AnimationState();
     protected _wallRunFlipAnimation: AnimationState = new AnimationState();
     protected _dieAnimation: AnimationState = new AnimationState();
@@ -295,6 +289,7 @@ export class Player implements IDisposable {
     protected _jumpShootGunAttack: Attack = new Attack();
     protected _jumpShootGunPos45Attack: Attack = new Attack();
     protected _jumpShootGunNeg45Attack: Attack = new Attack();
+    protected _crouchShootGunAttack: Attack = new Attack();
     private _hitCastOffsetActual : Vector3 = new Vector3();
     private _hitCastVectorActual : Vector3 = new Vector3();
 
@@ -350,7 +345,6 @@ export class Player implements IDisposable {
 
     public reset(startPosition: Vector3 = Vector3.Zero()) {
         this._changeAnimationState(this._idleAnimation);
-        this._gunDrawn = false;
         this._position.copyFrom(this._game.getSpawnPosition(this._playerIndex));
         /* this._ammo = this._maxAmmo */
         this._setHealth(this._maxHealth);
@@ -397,35 +391,15 @@ export class Player implements IDisposable {
         this._idleAnimation.stop = function () {
         }
 
-        /* idle (with gun drawn) frame data and state logic */
-        this._idleGunAnimation.player = this;
-        this._idleGunAnimation.spritePlayer = this._spritePlayer;
-        this._idleGunAnimation.from = 127;
-        this._idleGunAnimation.to = 144;
-        this._idleGunAnimation.speed = 100;
-        this._idleGunAnimation.canCancelAfter = 0;
-        this._idleGunAnimation.loop = true;
-        this._idleGunAnimation.start = function () {
-            this.playAnimation();
-            this.player._canMove = true;
-            this.player._canTransition = true;
-            this.player._canJump = true;
-            this.player._canBeHit = true;
-            this.player._canWallRun = false;
-            this.player._wallRanAlready = false;
-        };
-        this._idleGunAnimation.stop = function () {
-        }
-
-        /* switch from hand-to-hand to gun-drawn player states */
-        this._switchGunAnimation.player = this;
-        this._switchGunAnimation.spritePlayer = this._spritePlayer;
-        this._switchGunAnimation.from = 251;
-        this._switchGunAnimation.to = 255;
-        this._switchGunAnimation.speed = 33;
-        this._switchGunAnimation.canCancelAfter = 0;
-        this._switchGunAnimation.loop = false;
-        this._switchGunAnimation.start = function () {
+        /* Draw: brings the gun up before a grounded shot, then fires the shot named by _pendingShot. */
+        this._drawGunAnimation.player = this;
+        this._drawGunAnimation.spritePlayer = this._spritePlayer;
+        this._drawGunAnimation.from = 251;
+        this._drawGunAnimation.to = 255;
+        this._drawGunAnimation.speed = 33;
+        this._drawGunAnimation.canCancelAfter = 0;
+        this._drawGunAnimation.loop = false;
+        this._drawGunAnimation.start = function () {
             this.playAnimation();
             this.player._canMove = false;
             this.player._canTransition = false;
@@ -434,27 +408,26 @@ export class Player implements IDisposable {
             this.player._canWallRun = false;
             Player._playSound(Player._switchGunSound);
         };
-        this._switchGunAnimation.doesMovement = true;
-        this._switchGunAnimation.doMovement = () => {
+        this._drawGunAnimation.doesMovement = true;
+        this._drawGunAnimation.doMovement = () => {
             this._velocity.copyFromFloats(0, 0, 0);
         }
-        this._switchGunAnimation.onAnimationEnd = () => {
-            this._gunDrawn = !this._gunDrawn;
-            this._changeAnimationState(this._idleGunAnimation);
+        this._drawGunAnimation.onAnimationEnd = () => {
+            this._changeAnimationState(this.attackTable()[this._pendingShot]);
         }
-        this._switchGunAnimation.stop = function () {
+        this._drawGunAnimation.stop = function () {
         }
 
-        /* switch from gun-drawn to hand-to-hand  player states */
-        this._switchGunReverseAnimation.player = this;
-        this._switchGunReverseAnimation.spritePlayer = this._spritePlayer;
-        this._switchGunReverseAnimation.from = 251;
-        this._switchGunReverseAnimation.to = 255;
-        this._switchGunReverseAnimation.speed = 33;
-        this._switchGunReverseAnimation.canCancelAfter = 0;
-        this._switchGunReverseAnimation.reverse = true;
-        this._switchGunReverseAnimation.loop = false;
-        this._switchGunReverseAnimation.start = function () {
+        /* Holster: puts the gun away after a grounded shot. */
+        this._holsterGunAnimation.player = this;
+        this._holsterGunAnimation.spritePlayer = this._spritePlayer;
+        this._holsterGunAnimation.from = 251;
+        this._holsterGunAnimation.to = 255;
+        this._holsterGunAnimation.speed = 33;
+        this._holsterGunAnimation.canCancelAfter = 0;
+        this._holsterGunAnimation.reverse = true;
+        this._holsterGunAnimation.loop = false;
+        this._holsterGunAnimation.start = function () {
             this.playAnimation();
             this.player._canMove = false;
             this.player._canTransition = false;
@@ -464,15 +437,14 @@ export class Player implements IDisposable {
             this.player._wallRanAlready = false;
             Player._playSound(Player._switchGunSound);
         };
-        this._switchGunReverseAnimation.doesMovement = true;
-        this._switchGunReverseAnimation.doMovement = () => {
+        this._holsterGunAnimation.doesMovement = true;
+        this._holsterGunAnimation.doMovement = () => {
             this._velocity.copyFromFloats(0, 0, 0);
         }
-        this._switchGunReverseAnimation.onAnimationEnd = () => {
-            this._gunDrawn = !this._gunDrawn;
+        this._holsterGunAnimation.onAnimationEnd = () => {
             this._changeAnimationState(this._idleAnimation);
         }
-        this._switchGunReverseAnimation.stop = function () {
+        this._holsterGunAnimation.stop = function () {
         }
 
         /* running animation frame data and state logic */
@@ -499,32 +471,6 @@ export class Player implements IDisposable {
             }
         }
         this._runAnimation.stop = function () {
-        }
-
-        /* running (with gun drawn) animation frame data and state logic */
-        this._runGunAnimation.player = this;
-        this._runGunAnimation.spritePlayer = this._spritePlayer;
-        this._runGunAnimation.from = 145;
-        this._runGunAnimation.to = 154;
-        this._runGunAnimation.speed = 100;
-        this._runGunAnimation.canCancelAfter = 0;
-        this._runGunAnimation.loop = true;
-        this._runGunAnimation.start = function () {
-            this.playAnimation();
-            this.player._canMove = true;
-            this.player._canTransition = true;
-            this.player._canJump = true;
-            this.player._canBeHit = true;
-            this.player._canWallRun = false;
-            this.player._wallRanAlready = false;
-        };
-        this._runGunAnimation.update = () => {
-            if (this._moveInput.x > 0 && this._flipped ||
-                this._moveInput.x < 0 && !this._flipped ) {
-                    this._flip();
-            }
-        }
-        this._runGunAnimation.stop = function () {
         }
 
         /* Jump animation frame data and state logic */
@@ -561,40 +507,6 @@ export class Player implements IDisposable {
         this._jumpAnimation.stop = function () {
         }
 
-        /* Jump animation (with gun drawn) frame data and state logic */
-        this._jumpGunAnimation.player = this;
-        this._jumpGunAnimation.spritePlayer = this._spritePlayer;
-        this._jumpGunAnimation.from = 156;
-        this._jumpGunAnimation.to = 163;
-        this._jumpGunAnimation.speed = 100;
-        this._jumpGunAnimation.canCancelAfter = 0;
-        this._jumpGunAnimation.loop = false;
-        this._jumpGunAnimation.start = function () {
-            this.playAnimation();
-            this.player._canMove = true;
-            this.player._canTransition = true;
-            this.player._canJump = false;
-            this.player._canBeHit = true;
-            this.player._canWallRun = true;
-            if (this.player._jumpSpeedCurrent <= 0){
-                this.player._jumpSpeedCurrent = this.player._jumpSpeed;
-
-                // if player is crouching, do a high jump
-                if (this.player._moveInput.y > 0){
-                    this.player._jumpSpeedCurrent *= this.player._hiJumpModifier;
-                }
-            }
-            Player._playSound(Player._jumpSound);
-        };
-        this._jumpGunAnimation.update = () => {
-            /* Allow the player to stop jumping when jump is released */
-            if (!this._jumpInput){
-                this._jumpSpeedCurrent = 0;
-            }
-        }
-        this._jumpGunAnimation.stop = function () {
-        }
-
         /* Fall animation frame data and state logic */
         this._fallAnimation.player = this;
         this._fallAnimation.spritePlayer = this._spritePlayer;
@@ -615,25 +527,6 @@ export class Player implements IDisposable {
         this._fallAnimation.stop = function () {
         }
 
-
-        /* Fall animation (with gun drawn) frame data and state logic */
-        this._fallGunAnimation.player = this;
-        this._fallGunAnimation.spritePlayer = this._spritePlayer;
-        this._fallGunAnimation.from = 163;
-        this._fallGunAnimation.to = 175;
-        this._fallGunAnimation.speed = 100;
-        this._fallGunAnimation.canCancelAfter = 0;
-        this._fallGunAnimation.loop = false;
-        this._fallGunAnimation.start = function () {
-            this.playAnimation();
-            this.player._canMove = true;
-            this.player._canTransition = true;
-            this.player._canJump = false;
-            this.player._canBeHit = true;
-            this.player._canWallRun = true;
-        };
-        this._fallGunAnimation.stop = function () {
-        }
 
         /* dash animation frame data and state logic */
         this._dashAnimation.player = this;
@@ -684,57 +577,6 @@ export class Player implements IDisposable {
             this._position.addInPlace(this._velocity.scale(this._deltaTime));
         }
         this._dashAnimation.stop = () => {
-            this._dashCooldownTimerElapsed = this._dashCooldownTimer;
-        }
-
-        /* dash animation (with gun drawn) frame data and state logic */
-        this._dashGunAnimation.player = this;
-        this._dashGunAnimation.spritePlayer = this._spritePlayer;
-        this._dashGunAnimation.from = 181;
-        this._dashGunAnimation.to = 187;
-        this._dashGunAnimation.speed = 100;
-        this._dashGunAnimation.canCancelAfter = 0;
-        this._dashGunAnimation.loop = false;
-        this._dashGunAnimation.start = function () {
-            this.playAnimation();
-            this.player._canMove = false;
-            this.player._canTransition = false;
-            this.player._canBeHit = false;
-            this.player._canWallRun = false;
-            this.player._jumpTimerElapsed = 0;
-            if (this.player._flipped){
-                if (this.player._moveInput.x <= 0){
-                    this.player._dashDirection = -1;
-                }else{
-                    this.player._dashDirection = 1;
-                }
-            } else {
-                if (this.player._moveInput.x >= 0){
-                    this.player._dashDirection = 1;
-                } else {
-                    this.player._dashDirection = -1;
-                }
-            }
-            this.player._dashTimerElapsed = this.player._dashTimer;
-            Player._playSound(Player._dashSound);
-        }
-        this._dashGunAnimation.update = () => {
-            this._dashTimerElapsed -= this._deltaTime;
-            if (this._dashTimerElapsed <= 0){
-                if (this._grounded){
-                    this._changeAnimationState(this._idleGunAnimation);
-                } else {
-                    this._changeAnimationState(this._fallGunAnimation);
-                }
-            }
-        }
-        this._dashGunAnimation.doesMovement = true;
-        this._dashGunAnimation.doMovement = () => {
-            this._velocity.copyFromFloats(1, 0, 0);
-            this._velocity.scaleInPlace(this._dashDirection * this._dashSpeed);
-            this._position.addInPlace(this._velocity.scale(this._deltaTime));
-        }
-        this._dashGunAnimation.stop = () => {
             this._dashCooldownTimerElapsed = this._dashCooldownTimer;
         }
 
@@ -962,6 +804,7 @@ export class Player implements IDisposable {
         this._heavyLauncherAttack.startupFrame = 109;
         this._heavyLauncherAttack.activeFrame = 111;
         this._heavyLauncherAttack.recoveryFrame = 113;
+        this._heavyLauncherAttack.superArmor = true;
 
         /* */
 
@@ -1050,7 +893,7 @@ export class Player implements IDisposable {
         this._shootGunAttack.spritePlayer = this._spritePlayer;
         this._shootGunAttack.from = 188;
         this._shootGunAttack.to = 199;
-        this._shootGunAttack.speed = 100;
+        this._shootGunAttack.speed = 50;
         this._shootGunAttack.canCancelAfter = 197;
         this._shootGunAttack.loop = false;
         this._shootGunAttack.start = function ()
@@ -1074,7 +917,7 @@ export class Player implements IDisposable {
             }
         }
         this._shootGunAttack.onAnimationEnd = () => {
-            this._changeAnimationState(this._idleGunAnimation);
+            this._changeAnimationState(this._holsterGunAnimation);
         }
         this._shootGunAttack.stop = function () {
         }
@@ -1094,7 +937,7 @@ export class Player implements IDisposable {
         this._shootGunPos45Attack.spritePlayer = this._spritePlayer;
         this._shootGunPos45Attack.from = 200;
         this._shootGunPos45Attack.to = 211;
-        this._shootGunPos45Attack.speed = 100;
+        this._shootGunPos45Attack.speed = 50;
         this._shootGunPos45Attack.canCancelAfter = 209;
         this._shootGunPos45Attack.loop = false;
         this._shootGunPos45Attack.start = function ()
@@ -1119,7 +962,7 @@ export class Player implements IDisposable {
 
         }
         this._shootGunPos45Attack.onAnimationEnd = () => {
-            this._changeAnimationState(this._idleGunAnimation);
+            this._changeAnimationState(this._holsterGunAnimation);
         }
         this._shootGunPos45Attack.stop = function () {
         }
@@ -1139,7 +982,7 @@ export class Player implements IDisposable {
         this._jumpShootGunAttack.spritePlayer = this._spritePlayer;
         this._jumpShootGunAttack.from = 212;
         this._jumpShootGunAttack.to = 223;
-        this._jumpShootGunAttack.speed = 100;
+        this._jumpShootGunAttack.speed = 50;
         this._jumpShootGunAttack.canCancelAfter = 220;
         this._jumpShootGunAttack.loop = false;
         this._jumpShootGunAttack.start = function ()
@@ -1186,7 +1029,7 @@ export class Player implements IDisposable {
         this._jumpShootGunPos45Attack.spritePlayer = this._spritePlayer;
         this._jumpShootGunPos45Attack.from = 224;
         this._jumpShootGunPos45Attack.to = 235;
-        this._jumpShootGunPos45Attack.speed = 100;
+        this._jumpShootGunPos45Attack.speed = 50;
         this._jumpShootGunPos45Attack.canCancelAfter = 232;
         this._jumpShootGunPos45Attack.loop = false;
         this._jumpShootGunPos45Attack.start = function ()
@@ -1234,7 +1077,7 @@ export class Player implements IDisposable {
         this._jumpShootGunNeg45Attack.spritePlayer = this._spritePlayer;
         this._jumpShootGunNeg45Attack.from = 236;
         this._jumpShootGunNeg45Attack.to = 247;
-        this._jumpShootGunNeg45Attack.speed = 100;
+        this._jumpShootGunNeg45Attack.speed = 50;
         this._jumpShootGunNeg45Attack.canCancelAfter = 243;
         this._jumpShootGunNeg45Attack.loop = false;
         this._jumpShootGunNeg45Attack.start = function ()
@@ -1274,6 +1117,46 @@ export class Player implements IDisposable {
         this._jumpShootGunNeg45Attack.startupFrame = 236;
         this._jumpShootGunNeg45Attack.activeFrame = 239;
         this._jumpShootGunNeg45Attack.recoveryFrame = 240;
+
+        /* Crouched shot: down + heavy on the ground. Uses the standing shot's frames until its own art exists. */
+        this._crouchShootGunAttack.player = this;
+        this._crouchShootGunAttack.spritePlayer = this._spritePlayer;
+        this._crouchShootGunAttack.from = 188;
+        this._crouchShootGunAttack.to = 199;
+        this._crouchShootGunAttack.speed = 50;
+        this._crouchShootGunAttack.canCancelAfter = 197;
+        this._crouchShootGunAttack.loop = false;
+        this._crouchShootGunAttack.start = function ()
+        {
+            this.playAnimation();
+            this.player._gunShotPlayed = false;
+            this.player._canMove = false;
+            this.player._canTransition = false;
+            this.player._canBeHit = true;
+            this.player._canWallRun = false;
+        }
+        this._crouchShootGunAttack.update = () => {
+            if (this._animFrame - this._crouchShootGunAttack.from == 3){
+                if (!this._gunShotPlayed) {
+                    this._gunShotPlayed = true;
+                    Player._playSound(Player._gunSound);
+                }
+            }
+        }
+        this._crouchShootGunAttack.onAnimationEnd = () => {
+            this._changeAnimationState(this._holsterGunAnimation);
+        }
+        this._crouchShootGunAttack.stop = function () {
+        }
+        this._crouchShootGunAttack.doesMovement = false;
+        this._crouchShootGunAttack.hitCastOffsets = [new Vector3(0, 0.3, 0)];
+        this._crouchShootGunAttack.hitCastVectors = [new Vector3(100, 0, 0)];
+        this._crouchShootGunAttack.hitstun = 0.3;
+        this._crouchShootGunAttack.launchDirection = new Vector3(10, 5, 0);
+        this._crouchShootGunAttack.damage = 1000;
+        this._crouchShootGunAttack.startupFrame = 188;
+        this._crouchShootGunAttack.activeFrame = 191;
+        this._crouchShootGunAttack.recoveryFrame = 192;
 
         /* */
 
@@ -1377,33 +1260,6 @@ export class Player implements IDisposable {
             this._position.addInPlace(this._velocity.scale(this._deltaTime));
         }
 
-        this._hitGunAnimation.player = this;
-        this._hitGunAnimation.spritePlayer = this._spritePlayer;
-        this._hitGunAnimation.from = 248;
-        this._hitGunAnimation.to = 248;
-        this._hitGunAnimation.speed = 50;
-        this._hitGunAnimation.loop = false;
-        this._hitGunAnimation.canCancelAfter = 248;
-        this._hitGunAnimation.start = function()
-        {
-            this.playAnimation();
-            this.player._canMove = false;
-            this.player._canTransition = false;
-            this.player._canBeHit = false;
-            this.player._canWallRun = false;
-            Player._playSound(Player._hitSound);
-        }
-        this._hitGunAnimation.update = () => {
-            if (this._hitTimer <= 0){
-                this._changeAnimationState(this._idleAnimation);
-            }
-        };
-        this._hitGunAnimation.doesMovement = true;
-        this._hitGunAnimation.doMovement = () => {
-            this._velocity.copyFrom(this._knockbackDirection);
-            this._position.addInPlace(this._velocity.scale(this._deltaTime));
-        }
-
         this._dieAnimation.player = this;
         this._dieAnimation.spritePlayer = this._spritePlayer;
         this._dieAnimation.from = 126;
@@ -1436,7 +1292,6 @@ export class Player implements IDisposable {
         this._getupAttack.canCancelAfter = 114;
         this._getupAttack.loop = false;
         this._getupAttack.start = () => {
-            this._getupAttack.playersHit = [];
             this._getupAttack.playAnimation();
             this._canMove = false;
             this._canTransition = false;
@@ -1567,12 +1422,12 @@ export class Player implements IDisposable {
        reaches the player through step. */
     public sampleInput(): PlayerInput {
         const saved = [this._moveInput.x, this._moveInput.y, this._moveInput.z, this._jumpInput, this._dashInput,
-            this._lightAttackInput, this._heavyAttackInput, this._switchGunInput] as const;
+            this._lightAttackInput, this._mediumInput, this._heavyInput] as const;
         this._updateInput();
-        const input = encodeInput(this._moveInput.x, this._moveInput.y, this._jumpInput, this._dashInput, this._lightAttackInput, this._heavyAttackInput, this._switchGunInput);
+        const input = encodeInput(this._moveInput.x, this._moveInput.y, this._jumpInput, this._dashInput, this._lightAttackInput, this._mediumInput, this._heavyInput);
         input.buttons |= this._menuButtons();
         this._moveInput.copyFromFloats(saved[0], saved[1], saved[2]);
-        [, , , this._jumpInput, this._dashInput, this._lightAttackInput, this._heavyAttackInput, this._switchGunInput] = saved;
+        [, , , this._jumpInput, this._dashInput, this._lightAttackInput, this._mediumInput, this._heavyInput] = saved;
         return input;
     }
 
@@ -1608,8 +1463,8 @@ export class Player implements IDisposable {
         this._jumpInput = (input.buttons & InputButton.Jump) !== 0;
         this._dashInput = (input.buttons & InputButton.Dash) !== 0;
         this._lightAttackInput = (input.buttons & InputButton.Light) !== 0;
-        this._heavyAttackInput = (input.buttons & InputButton.Heavy) !== 0;
-        this._switchGunInput = (input.buttons & InputButton.SwitchGun) !== 0;
+        this._mediumInput = (input.buttons & InputButton.Medium) !== 0;
+        this._heavyInput = (input.buttons & InputButton.Heavy) !== 0;
     }
 
     /* Reads the player's device into the input fields. A player with no device, such as a remote or replayed one, reads
@@ -1617,7 +1472,7 @@ export class Player implements IDisposable {
     protected _updateInput(): void {
         if (!this._deviceSource && !this._useTouchscreen) {
             this._moveInput.setAll(0);
-            this._jumpInput = this._dashInput = this._lightAttackInput = this._heavyAttackInput = this._switchGunInput = false;
+            this._jumpInput = this._dashInput = this._lightAttackInput = this._mediumInput = this._heavyInput = false;
             return;
         }
         let deviceType = this._useTouchscreen ? DeviceType.Touch : this.deviceSource.deviceType;
@@ -1629,8 +1484,8 @@ export class Player implements IDisposable {
                 this._jumpInput = this._deviceSource.getInput(32) != null ? this._deviceSource.getInput(32) != 0 : false;         /* jump = space */
                 this._dashInput = this._deviceSource.getInput(16) != null ? this._deviceSource.getInput(16) != 0 : false;         /* dash = shift */
                 this._lightAttackInput = this._deviceSource.getInput(74) != null ? this._deviceSource.getInput(74) != 0 : false;  /* light attack = J */
-                this._heavyAttackInput = this._deviceSource.getInput(75) != null ? this._deviceSource.getInput(75) != 0 : false;  /* heavy attack = K */
-                this._switchGunInput = this._deviceSource.getInput(76) != null ? this._deviceSource.getInput(76) != 0 : false;    /* switch to gun = L */
+                this._mediumInput = this._deviceSource.getInput(75) != null ? this._deviceSource.getInput(75) != 0 : false;  /* medium = K */
+                this._heavyInput = this._deviceSource.getInput(76) != null ? this._deviceSource.getInput(76) != 0 : false;    /* heavy = L */
                 break;
             case DeviceType.DualShock:
                 this._moveInput.copyFromFloats(this._deviceSource.getInput(DualShockInput.LStickXAxis) + this._deviceSource.getInput(DualShockInput.DPadRight) - this._deviceSource.getInput(DualShockInput.DPadLeft),
@@ -1639,8 +1494,8 @@ export class Player implements IDisposable {
                 this._jumpInput = this._deviceSource.getInput(DualShockButton.Cross) != 0;
                 this._dashInput = this._deviceSource.getInput(DualShockButton.R1) != 0;
                 this._lightAttackInput = this._deviceSource.getInput(DualShockButton.Square) != 0;
-                this._heavyAttackInput = this._deviceSource.getInput(DualShockButton.Triangle) != 0;
-                this._switchGunInput = this._deviceSource.getInput(DualShockButton.Circle) != 0;
+                this._mediumInput = this._deviceSource.getInput(DualShockButton.Triangle) != 0;
+                this._heavyInput = this._deviceSource.getInput(DualShockButton.Circle) != 0;
                 break;
             case DeviceType.Switch:
                 this._moveInput.copyFromFloats(this._deviceSource.getInput(SwitchInput.LStickXAxis) + this._deviceSource.getInput(SwitchInput.DPadRight) - this._deviceSource.getInput(SwitchInput.DPadLeft),
@@ -1649,8 +1504,8 @@ export class Player implements IDisposable {
                 this._jumpInput = this._deviceSource.getInput(SwitchInput.B) != 0;
                 this._dashInput = this._deviceSource.getInput(SwitchInput.R) != 0;
                 this._lightAttackInput = this._deviceSource.getInput(SwitchInput.Y) != 0;
-                this._heavyAttackInput = this._deviceSource.getInput(SwitchInput.X) != 0;
-                this._switchGunInput = this._deviceSource.getInput(SwitchInput.A) != 0;
+                this._mediumInput = this._deviceSource.getInput(SwitchInput.X) != 0;
+                this._heavyInput = this._deviceSource.getInput(SwitchInput.A) != 0;
                 break;
             case DeviceType.Touch:
                 let touchJoystick = this._game.gameUI.touchJoystick;
@@ -1658,8 +1513,8 @@ export class Player implements IDisposable {
                 this._jumpInput = touchJoystick.jumpInput;
                 this._dashInput = touchJoystick.dashInput;
                 this._lightAttackInput = touchJoystick.lightAttackInput;
-                this._heavyAttackInput = touchJoystick.heavyAttackInput;
-                this._switchGunInput = touchJoystick.switchGunInput;
+                this._mediumInput = touchJoystick.mediumInput;
+                this._heavyInput = touchJoystick.heavyInput;
                 break;
             case DeviceType.Xbox:
             case DeviceType.Generic:
@@ -1669,8 +1524,8 @@ export class Player implements IDisposable {
                 this._jumpInput = this._deviceSource.getInput(XboxInput.A) != 0;
                 this._dashInput = this._deviceSource.getInput(XboxInput.RB) != 0;
                 this._lightAttackInput = this._deviceSource.getInput(XboxInput.X) != 0;
-                this._heavyAttackInput = this._deviceSource.getInput(XboxInput.Y) != 0;
-                this._switchGunInput = this._deviceSource.getInput(XboxInput.B) != 0;
+                this._mediumInput = this._deviceSource.getInput(XboxInput.Y) != 0;
+                this._heavyInput = this._deviceSource.getInput(XboxInput.B) != 0;
                 break;
         }
 
@@ -1713,7 +1568,8 @@ export class Player implements IDisposable {
                     this._faced(currentAttack.hitCastVectors[i], this._hitCastVectorActual);
                     const hurtPlayer = this._firstHurtboxHit(this._hitCastOffsetActual, this._hitCastVectorActual);
                     if (hurtPlayer){
-                        if (currentAttack.hitsOncePerUse) {
+                        /* An armored target takes no hitstun, so without this check it would be hit on every active tick. */
+                        if (currentAttack.hitsOncePerUse || hurtPlayer.hasSuperArmor()) {
                             if (currentAttack.playersHit.indexOf(hurtPlayer) >= 0) {
                                 continue;
                             }
@@ -1854,11 +1710,7 @@ export class Player implements IDisposable {
             }
             this._changeAnimationState(this._dieAnimation);
         } else if (this._hitTimer > 0) {
-            if (this._gunDrawn) {
-                this._changeAnimationState(this._hitGunAnimation);
-            } else {
-                this._changeAnimationState(this._hitAnimation)
-            }
+            this._changeAnimationState(this._hitAnimation);
             return;
         } else if (this._canTransition) {
             if ((((this._facingWall && this._canWallRun) && this._isPressingForward())
@@ -1866,84 +1718,51 @@ export class Player implements IDisposable {
                 && !this._wallRanAlready){
                 this._changeAnimationState(this._wallRunAnimation);
             } else if (this._lightAttackInput) {
-                if (this._gunDrawn) {
-                    if (this._grounded){
-                        if (this._moveInput.y > 0){
-                            this._changeAnimationState(this._shootGunPos45Attack);
-                        } else {
-                            this._changeAnimationState(this._shootGunAttack);
-                        }
-                    }else{
-                        if (this._moveInput.y > 0){
-                            this._changeAnimationState(this._jumpShootGunPos45Attack);
-                        } else if (this._moveInput.y < 0) {
-                            this._changeAnimationState(this._jumpShootGunNeg45Attack);
-                        } else {
-                            this._changeAnimationState(this._jumpShootGunAttack);
-                        }
-                    }
+                if (this._grounded){
+                    this._changeAnimationState(this._light1Attack);
                 } else {
-                    if (this._grounded){
-                        this._changeAnimationState(this._light1Attack);
-                    } else {
-                        this._changeAnimationState(this._jumpKickAttack);
-                    }
+                    this._changeAnimationState(this._jumpKickAttack);
                 }
-            } else if (this._heavyAttackInput) {
-                if (this._gunDrawn) {
-                    if (this._grounded){
-                        this._changeAnimationState(this._shootGunAttack);
-                    }
-                    else{
-                        this._changeAnimationState(this._jumpShootGunAttack)
-                    }
-                } else {
-                    if (this._grounded){
-                        if (this._moveInput.y > 0){
-                            this._changeAnimationState(this._heavyLauncherAttack);
-                        } else {
-                            this._changeAnimationState(this._heavy1Attack);
-                        }
+            } else if (this._mediumInput) {
+                if (this._grounded){
+                    if (this._moveInput.y < 0){
+                        this._changeAnimationState(this._heavyLauncherAttack);
                     } else {
-                        this._changeAnimationState(this._jumpDiveKickAttack);
+                        this._changeAnimationState(this._heavy1Attack);
                     }
-                }
-            } else if (this._switchGunInput && this._grounded) {
-                if (this._gunDrawn) {
-                    this._changeAnimationState(this._switchGunReverseAnimation);
                 } else {
-                    this._changeAnimationState(this._switchGunAnimation);
+                    this._changeAnimationState(this._jumpDiveKickAttack);
+                }
+            } else if (this._heavyInput) {
+                if (this._grounded){
+                    /* Grounded shots draw the gun first; the draw animation fires the pending shot. */
+                    let shot = this._shootGunAttack;
+                    if (this._moveInput.y > 0){
+                        shot = this._shootGunPos45Attack;
+                    } else if (this._moveInput.y < 0){
+                        shot = this._crouchShootGunAttack;
+                    }
+                    this._pendingShot = this.attackTable().indexOf(shot);
+                    this._changeAnimationState(this._drawGunAnimation);
+                } else {
+                    if (this._moveInput.y > 0){
+                        this._changeAnimationState(this._jumpShootGunPos45Attack);
+                    } else if (this._moveInput.y < 0) {
+                        this._changeAnimationState(this._jumpShootGunNeg45Attack);
+                    } else {
+                        this._changeAnimationState(this._jumpShootGunAttack);
+                    }
                 }
             } else if ((this._dashCooldownTimerElapsed <= 0 && this._dashInput) || this._dashTimerElapsed > 0) {
-                if (this._gunDrawn) {
-                    this._changeAnimationState(this._dashGunAnimation);
-                } else {
-                    this._changeAnimationState(this._dashAnimation);
-                }
+                this._changeAnimationState(this._dashAnimation);
             } else if ((this._canJump && this._jumpInput) || this._jumpSpeedCurrent > 0) {
-                if (this._gunDrawn) {
-                    this._changeAnimationState(this._jumpGunAnimation);
-                } else {
-                    this._changeAnimationState(this._jumpAnimation);
-                }
+                this._changeAnimationState(this._jumpAnimation);
             } else if (!this._grounded) {
-                if (this._gunDrawn) {
-                    this._changeAnimationState(this._fallGunAnimation);
-                } else {
-                    this._changeAnimationState(this._fallAnimation);
-                }
+                this._changeAnimationState(this._fallAnimation);
             } else if (this._moveInput.x != 0) {
-                if (this._gunDrawn){
-                    this._changeAnimationState(this._runGunAnimation);
-                } else {
-                    this._changeAnimationState(this._runAnimation);
-                }
-            }else {
-                if (this._gunDrawn) {
-                    this._changeAnimationState(this._idleGunAnimation);
-                } else {
-                    this._changeAnimationState(this._idleAnimation);
-                }
+                this._changeAnimationState(this._runAnimation);
+            } else {
+                this._changeAnimationState(this._idleAnimation);
             }
         }
     }
@@ -1958,6 +1777,10 @@ export class Player implements IDisposable {
             return;
         }
         if (this._canBeHit || hit.attack.ignoresInvulnerability){
+            if (this.hasSuperArmor()){
+                this._takeDamage(hit.attack.damage);
+                return;
+            }
             this._hitTimer = hit.attack.hitstun;
             this._knockbackDirection.copyFrom(hit.launchVector);
             if (hit.attack.minSeparation > 0){
@@ -1966,6 +1789,12 @@ export class Player implements IDisposable {
             }
             this._takeDamage(hit.attack.damage);
         }
+    }
+
+    /* True during the startup and active frames of an attack with super armor. */
+    public hasSuperArmor(): boolean {
+        const attack = this._currentAnimation;
+        return attack instanceof Attack && attack.superArmor && this._animFrame < attack.recoveryFrame;
     }
 
     /* Moves the player to SEPARATION away from the attacker on the side it was knocked to, or on the other side when
@@ -2067,6 +1896,9 @@ export class Player implements IDisposable {
                 this._currentAnimation.stop();
             }
             this._currentAnimation = animation;
+            if (animation instanceof Attack){
+                animation.playersHit = [];
+            }
             this._currentAnimation.start();
         }
     }
@@ -2080,22 +1912,20 @@ export class Player implements IDisposable {
     }
 
     /* Mutable simulation fields, written to snapshots in this order. Tuning constants are left out. */
-    private static readonly SIM_BOOLS = ["_jumpInput", "_dashInput", "_lightAttackInput", "_heavyAttackInput", "_switchGunInput",
+    private static readonly SIM_BOOLS = ["_jumpInput", "_dashInput", "_lightAttackInput", "_mediumInput", "_heavyInput",
         "_enabled", "_dead", "_canMove", "_canTransition", "_canJump", "_grounded", "_canBeHit", "_gunShotPlayed", "_canWallRun",
-        "_wallRanAlready", "_facingWall", "_isWallRunning", "_wallRunningJump", "_isWallStuck", "_flipped", "_gunDrawn",
+        "_wallRanAlready", "_facingWall", "_isWallRunning", "_wallRunningJump", "_isWallStuck", "_flipped",
         "_animLoop", "_animPlaying"];
     private static readonly SIM_NUMBERS = ["_hitTimer", "_ammoCount", "_health", "_dieTimerCurrent", "_stocks", "_separation",
         "_jumpSpeedCurrent", "_dashTimerElapsed", "_dashCooldownTimerElapsed", "_dashDirection", "_wallRunSpeedCurrent",
-        "_wallJumpTimerElapsed", "_jumpTimerElapsed", "_animFrame", "_animFrom", "_animTo", "_animDirection", "_animDelay", "_animTime"];
+        "_wallJumpTimerElapsed", "_jumpTimerElapsed", "_pendingShot", "_animFrame", "_animFrom", "_animTo", "_animDirection", "_animDelay", "_animTime"];
     private static readonly SIM_VECTORS = ["_position", "_velocity", "_knockbackDirection", "_moveInput", "_wallJumpSpeedCurrent",
         "_lightFinisherAttackVelocityCurrent", "_jumpDiveKickAttackVelocityCurrent"];
 
     /* Every animation state, in a fixed order, so a snapshot can name one by index. */
     private _animationTable(): AnimationState[] {
         return [this._idleAnimation, this._runAnimation, this._jumpAnimation, this._fallAnimation, this._hitAnimation,
-            this._landAnimation, this._dashAnimation, this._idleGunAnimation, this._runGunAnimation, this._jumpGunAnimation,
-            this._fallGunAnimation, this._hitGunAnimation, this._landGunAnimation, this._dashGunAnimation, this._switchGunAnimation,
-            this._switchGunReverseAnimation, this._wallRunAnimation, this._wallRunFlipAnimation, this._dieAnimation,
+            this._landAnimation, this._dashAnimation, this._drawGunAnimation, this._holsterGunAnimation, this._wallRunAnimation, this._wallRunFlipAnimation, this._dieAnimation,
             ...this.attackTable()];
     }
 
@@ -2103,7 +1933,8 @@ export class Player implements IDisposable {
     public attackTable(): Attack[] {
         return [this._light1Attack, this._light2Attack, this._lightRapidJabAttack, this._lightFinisherAttack, this._heavy1Attack,
             this._heavyLauncherAttack, this._getupAttack, this._jumpKickAttack, this._jumpDiveKickAttack, this._shootGunAttack,
-            this._shootGunPos45Attack, this._jumpShootGunAttack, this._jumpShootGunPos45Attack, this._jumpShootGunNeg45Attack];
+            this._shootGunPos45Attack, this._jumpShootGunAttack, this._jumpShootGunPos45Attack, this._jumpShootGunNeg45Attack,
+            this._crouchShootGunAttack];
     }
 
     /* Writes the player's simulation state. */
@@ -2174,7 +2005,7 @@ export class Player implements IDisposable {
     /* The sprite as drawn: visibility, world position, frame, palette, and how many sprites its manager holds. */
     public getViewState() {
         const s = this._spritePlayer;
-        return { visible: s.isVisible, x: s.position.x, y: s.position.y, z: s.position.z, cell: s.cellIndex, palette: this._palette, sheet: s.manager.name,
+        return { visible: s.isVisible, x: s.position.x, y: s.position.y, z: s.position.z, cell: s.cellIndex, simFrame: this._animFrame, palette: this._palette, sheet: s.manager.name,
             managerSprites: s.manager.sprites.length, managerSpriteVisible: s.manager.sprites.indexOf(s) >= 0, size: s.width + "x" + s.height };
     }
 

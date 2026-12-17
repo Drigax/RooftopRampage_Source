@@ -17,11 +17,6 @@ enum CpuAttack{
     Launcher,
 }
 
-enum CpuGunState{
-    Unequipped,
-    Equipped
-}
-
 export class CpuPlayer extends Player{
 
     private _dodgePercentage = 0.1;
@@ -34,14 +29,11 @@ export class CpuPlayer extends Player{
 
     private enemyDistance: Vector3 = new Vector3();
     private meleeEngagementRange = 0.7;
+    /* The CPU shoots at an enemy beyond melee range, up to this far, at about its height. */
     private gunEngagementRange = 8;
-    private _switchGunPercentage = 0.05;
-    private _switchGunPercentageCurrent = 0.05;
-
-    private _switchGunCooldownCurrent: number = 3;
-    private _switchGunCooldown: number = 3;
-    private _switchGunFramesCooldownCurrent: number = 0;
-    private _switchGunFramesCooldown = 0.5;
+    private _shootPercentage = 0.05;
+    private _shootCooldownCurrent: number = 3;
+    private _shootCooldown: number = 3;
 
     private behaviorSwitchTimer = 0.5;
     private behaviorSwitchTimerCurrent = 0;
@@ -55,7 +47,7 @@ export class CpuPlayer extends Player{
     protected _updateInput(): void {
         let randomBehaviorInput = this._game.random();
         let randomAttackInput = this._game.random();
-        let randomSwitchGunInput = this._game.random();
+        let randomShootInput = this._game.random();
 
         if (!this.enemy){
             this.enemy = this._game.players[0];
@@ -66,16 +58,15 @@ export class CpuPlayer extends Player{
         }
         let delayedEnemyPosition = this.enemyPositionDelay[this.enemyPositionDelay.length-1];
         let directionToEnemy = delayedEnemyPosition.subtractToRef(this.getPosition(), this.enemyDistance);
-        let engagementRange = this._gunDrawn? this.gunEngagementRange : this.meleeEngagementRange;
+        let engagementRange = this.meleeEngagementRange;
 
-        this._switchGunInput = false;
+        this._heavyInput = false;
         this._lightAttackInput = false;
-        this._heavyAttackInput = false;
+        this._mediumInput = false;
         this._jumpInput = false;
         this._moveInput.x = 0;
         this._moveInput.y = 0;
-        this._switchGunFramesCooldown -= this._deltaTime;
-        this._switchGunCooldownCurrent -= this._deltaTime;
+        this._shootCooldownCurrent -= this._deltaTime;
         this.behaviorSwitchTimerCurrent -= this._deltaTime;
 
         if(randomBehaviorInput < this.evadeBehaviorPercentage && this.behaviorSwitchTimerCurrent <= 0){
@@ -93,19 +84,20 @@ export class CpuPlayer extends Player{
             this._currentAnimation == this._shootGunPos45Attack ||
             this._currentAnimation == this._jumpShootGunAttack ||
             this._currentAnimation == this._jumpShootGunPos45Attack ||
-            this._currentAnimation == this._jumpShootGunNeg45Attack)){
+            this._currentAnimation == this._jumpShootGunNeg45Attack ||
+            this._currentAnimation == this._crouchShootGunAttack)){
             return;
         }
-        if (this._currentAnimation === this._switchGunAnimation){
+        if (this._currentAnimation === this._drawGunAnimation || this._currentAnimation === this._holsterGunAnimation){
             return;
         }
 
-        if ( randomSwitchGunInput < this._switchGunPercentageCurrent && this._switchGunCooldownCurrent <= 0 ){
-            this._switchGunInput = true;
-            if (this._gunDrawn){
-                this._switchGunPercentageCurrent = this._switchGunPercentage;
-            }
-            this._switchGunCooldownCurrent = this._switchGunCooldown;
+        const distance = Math.abs(directionToEnemy.x);
+        const facingEnemy = (directionToEnemy.x <= 0 && this._flipped) || (directionToEnemy.x >= 0 && !this._flipped);
+        if (randomShootInput < this._shootPercentage && this._shootCooldownCurrent <= 0 && facingEnemy
+            && distance > this.meleeEngagementRange && distance < this.gunEngagementRange && Math.abs(directionToEnemy.y) < 0.5){
+            this._heavyInput = true;
+            this._shootCooldownCurrent = this._shootCooldown;
             return;
         }
 
@@ -135,21 +127,18 @@ export class CpuPlayer extends Player{
                 || (directionToEnemy.x >= 0 && !this._flipped))){
             if (directionToEnemy.y > 0){
                 // do launcher
-                this._moveInput.y = 1;
-                this._heavyAttackInput = true;
+                this._moveInput.y = -1;
+                this._mediumInput = true;
                 this._lightAttackInput = false;
             } else {
                 this._moveInput.y = 0;
                 if (randomAttackInput > this.lightVsHeavyAttackPercentage){
-                    this._heavyAttackInput = true;
+                    this._mediumInput = true;
                     this._lightAttackInput = false;
                 } else {
-                    this._heavyAttackInput = false;
+                    this._mediumInput = false;
                     this._lightAttackInput = true;
                 }
-            }
-            if (this._gunDrawn){
-                this._switchGunPercentageCurrent *= 4;
             }
         }
     }
@@ -159,9 +148,7 @@ export class CpuPlayer extends Player{
     public writeState(w: SimWriter): void {
         super.writeState(w);
         w.num(this.currentBehavior);
-        w.num(this._switchGunPercentageCurrent);
-        w.num(this._switchGunCooldownCurrent);
-        w.num(this._switchGunFramesCooldown);
+        w.num(this._shootCooldownCurrent);
         w.num(this.behaviorSwitchTimerCurrent);
         w.num(this.enemyPositionDelay.length);
     }
@@ -169,9 +156,7 @@ export class CpuPlayer extends Player{
     public readState(r: SimReader): void {
         super.readState(r);
         this.currentBehavior = r.num();
-        this._switchGunPercentageCurrent = r.num();
-        this._switchGunCooldownCurrent = r.num();
-        this._switchGunFramesCooldown = r.num();
+        this._shootCooldownCurrent = r.num();
         this.behaviorSwitchTimerCurrent = r.num();
         const delayed = r.num();
         this.enemy = this._game.players[0];

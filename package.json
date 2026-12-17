@@ -14,7 +14,8 @@
     "serve:test": "node tools/serve.js dist-test 8080",
     "determinism": "node tools/determinism-check.js dist-test",
     "replay": "node tools/replay-check.js dist-test",
-    "replay:regression": "node tools/replay-check.js dist-test tools/recordings"
+    "replay:regression": "node tools/replay-check.js dist-test tools/recordings",
+    "moveset": "node tools/moveset-check.js dist-test"
   },
   "author": "drigax",
   "license": "ISC",

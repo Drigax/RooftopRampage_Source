@@ -752,8 +752,8 @@ class TouchScreenGamepad {
     public jumpInput: boolean;
     public lightAttackInput: boolean;
     public dashInput: boolean;
-    public switchGunInput: boolean;
-    public heavyAttackInput: boolean;
+    public heavyInput: boolean;
+    public mediumInput: boolean;
 
     constructor(scene: Scene, gameUI: GameUI){
         /* create virtual buttons */
@@ -848,10 +848,10 @@ class TouchScreenGamepad {
         this._heavyAttackButton.height = "15%";
         this._heavyAttackButton.color = "transparent";
         this._heavyAttackButton.onPointerDownObservable.add(() => {
-            this.heavyAttackInput = true;
+            this.mediumInput = true;
         });
         this._heavyAttackButton.onPointerUpObservable.add(() => {
-            this.heavyAttackInput = false;
+            this.mediumInput = false;
         });
 
         this._dashButton = Button.CreateImageWithCenterTextButton("VirtualJoystickDashButton", "", "./Sprites/DashButton.png");
@@ -874,10 +874,10 @@ class TouchScreenGamepad {
         this._switchGunButton.height = "15%";
         this._switchGunButton.color = "transparent";
         this._switchGunButton.onPointerDownObservable.add(() => {
-            this.switchGunInput = true;
+            this.heavyInput = true;
         });
         this._switchGunButton.onPointerUpObservable.add(() => {
-            this.switchGunInput = false;
+            this.heavyInput = false;
         });
 
         gameUI.getGuiOverlayTexture().addControl(this._upButton);
