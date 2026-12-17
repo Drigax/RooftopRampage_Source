@@ -26,6 +26,11 @@ module.exports = (env, argv) => ({
     module: {
         rules: [
             {
+              /* Shader sources are bundled as strings and registered in Babylon's ShaderStore. */
+              test: /\.(glsl|wgsl)$/,
+              type: "asset/source"
+            },
+            {
               test: /\.tsx?$/,
               use: "ts-loader",
               exclude: /node_modules/

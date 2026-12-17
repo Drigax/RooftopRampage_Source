@@ -6,6 +6,8 @@ import { loadSound } from "./audio"
 import { DeviceType } from "@babylonjs/core/DeviceInput"
 import { Effect } from "@babylonjs/core/Materials"
 import { PostProcess } from "@babylonjs/core/PostProcesses"
+import { ShaderLanguage } from "@babylonjs/core/Materials/shaderLanguage"
+import { CRT_SHADER_NAME } from "./shaders/crt"
 import { Scene } from "@babylonjs/core/scene"
 import { VirtualJoystick, Observable } from "@babylonjs/core/Misc"
 import { Vector2, Vector3 } from "@babylonjs/core/Maths"
@@ -464,7 +466,12 @@ export class GameUI {
     }
 
     public addCRTShaderPostProcess(): void {
-        var postProcess = new PostProcess("CRTShaderPostProcess", "./Shaders/crt", ["curvature", "screenResolution", "scanLineOpacity", "vignetteOpacity", "brightness", "vignetteRoundness"], null, 1.0, this.getGame().mainCamera);
+        var postProcess = new PostProcess("CRTShaderPostProcess", CRT_SHADER_NAME, {
+            uniforms: ["curvature", "screenResolution", "scanLineOpacity", "vignetteOpacity", "brightness", "vignetteRoundness"],
+            size: 1.0,
+            camera: this.getGame().mainCamera,
+            shaderLanguage: this.getGame().engine.isWebGPU ? ShaderLanguage.WGSL : ShaderLanguage.GLSL
+        });
         postProcess.onApply = (effect) => {
             let canvas = effect.getEngine().getRenderingCanvas()
             effect.setFloat2("curvature", this._screenCurvature.x, this._screenCurvature.y);

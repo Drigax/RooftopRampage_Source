@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 /*
  * Smoke test for a production build: serves BUILD_DIR, loads the game in headless Chromium and plays
- * the title -> menu -> one-player match flow with keyboard and mouse input, then checks that a mouse click and
- * an emulated gamepad (connected after load, and present from page load) each leave the title screen.
+ * the title -> menu -> one-player match flow with keyboard and mouse input and toggles the CRT effect, once on
+ * WebGPU (SwiftShader) and once with ?renderer=webgl. Then checks, on WebGPU, that a mouse click and an emulated
+ * gamepad (connected after load, and present from page load) each leave the title screen.
  *
  * Usage: node tools/smoke-test.js [BUILD_DIR=dist] [SHOT_DIR=smoke-shots]
  *   npm run build && npm run smoke
  *
  * Fails (exit 1) on a page error, a failed or 4xx/5xx request, a console error, a sound that fails to
- * load, a step that leaves the canvas unchanged, or a SOUND switch that is off after the first key press.
+ * load, a step that leaves the canvas unchanged, a SOUND switch that is off after the first key press, a renderer
+ * other than the one requested, or a request to cdn.babylonjs.com (Babylon's runtime GLSL-to-WGSL translators).
  * Headless Chromium starts audio without a user gesture, so gesture unlocking itself needs a real browser.
  * Screenshots of each step are written to SHOT_DIR.
  * Needs Playwright's Chromium: `npx playwright-core install chromium` if it is missing.
@@ -80,24 +82,30 @@ function emulateGamepad(presentAtLoad) {
     fs.mkdirSync(shotDir, { recursive: true });
     const server = await serve(buildDir);
     const url = `http://127.0.0.1:${server.address().port}/`;
-    const browser = await chromium.launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
+    /* SwiftShader provides both WebGL (through ANGLE) and WebGPU (through Vulkan) without a GPU. */
+    const browser = await chromium.launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
+        "--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-webgpu-adapter=swiftshader"] });
     const failures = [];
 
     /* Opens the game in a fresh page; failures are prefixed with the scenario name. */
-    const openGame = async (scenario, initScript) => {
+    const openGame = async (scenario, initScript, renderer = "webgpu") => {
         const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
         const fail = (message) => failures.push(`${scenario}: ${message}`);
         page.on("pageerror", (e) => fail(`page error: ${e.message}`));
         page.on("requestfailed", (r) => fail(`request failed: ${r.url()} ${r.failure()?.errorText}`));
         page.on("response", (r) => { if (r.status() >= 400) fail(`HTTP ${r.status()}: ${r.url()}`); });
+        page.on("request", (r) => { if (r.url().includes("cdn.babylonjs.com")) fail(`request to Babylon CDN: ${r.url()}`); });
         page.on("console", (m) => {
             if (m.type() === "error" && !IGNORED_CONSOLE.some((re) => re.test(m.text()))) fail(`console error: ${m.text()}`);
             if (m.type() === "warning" && AUDIO_FAILURE_WARNINGS.some((re) => re.test(m.text()))) fail(`audio: ${m.text()}`);
         });
         if (initScript) await page.addInitScript(initScript);
-        await page.goto(url, { waitUntil: "load" });
+        await page.goto(renderer === "webgl" ? url + "?renderer=webgl" : url, { waitUntil: "load" });
         await page.waitForTimeout(LOAD_WAIT_MS);
         const canvas = page.locator("#renderCanvas");
+        const used = await canvas.getAttribute("data-renderer");
+        console.log(`${scenario}: renderer ${used}`);
+        if (used !== renderer) fail(`renderer: expected ${renderer}, got ${used}`);
         const shot = async (name) => { const png = await canvas.screenshot(); fs.writeFileSync(path.join(shotDir, `${name}.png`), png); return png; };
         const expectChange = async (step, before, after, threshold) => {
             const diff = await frameDifference(page, before, after);
@@ -125,10 +133,10 @@ function emulateGamepad(presentAtLoad) {
         return { page, canvas, shot, expectChange, waitForChange, expectNoChange, fail };
     };
 
-    /* Keyboard: title -> menu -> one-player match -> fighting. */
-    {
-        const scenario = "keyboard";
-        const { page, canvas, shot, expectChange, waitForChange, fail } = await openGame(scenario, null);
+    /* Keyboard: title -> menu -> one-player match -> fighting -> CRT switch, on each renderer. */
+    for (const renderer of ["webgpu", "webgl"]) {
+        const scenario = `keyboard ${renderer}`;
+        const { page, canvas, shot, expectChange, waitForChange, fail } = await openGame(scenario, null, renderer);
         const name = (step) => `${slug(scenario)}-${step}`;
         const title = await shot(name("1-title"));
         const soundSwitch = () => page.$eval("#soundSwitch", (e) => e.getAttribute("aria-checked"));
@@ -159,6 +167,9 @@ function emulateGamepad(presentAtLoad) {
         }
         const fought = await shot(name("4-fought"));
         await expectChange("keyboard play", match, fought, GAMEPLAY_CHANGE_THRESHOLD);
+
+        await page.click("#crtSwitch");
+        await waitForChange("CRT switch", fought, name("5-crt"));
         await page.close();
     }
 

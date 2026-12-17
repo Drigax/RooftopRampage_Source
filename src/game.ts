@@ -6,7 +6,8 @@ import { SceneLoader } from "@babylonjs/core/Loading"
 import { DeviceSource, DeviceSourceManager, DeviceType } from "@babylonjs/core/DeviceInput";
 import { InputManager } from "@babylonjs/core/Inputs/scene.inputManager"
 import { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
-import { Engine } from "@babylonjs/core/Engines/engine";
+import { AbstractEngine } from "@babylonjs/core/Engines/abstractEngine";
+import { createRenderEngine } from "./renderer";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
 import { Scene } from "@babylonjs/core/scene";
@@ -20,7 +21,7 @@ import { createAudioEngine, loadSound } from "./audio";
 
 export class Game {
     canvas: HTMLCanvasElement;
-    engine: Engine;
+    engine: AbstractEngine;
     gameScene: Scene;
     gameUI: GameUI;
     players: Player[];
@@ -43,7 +44,7 @@ export class Game {
     _cameraTarget: Vector3 = new Vector3(0, 2, 0);
     _cameraPosition: Vector3 = new Vector3(0, 42.5, -10);
     _cameraOffset: Vector3 = new Vector3(0, 0, 0);
-    _aspectRatio: number = 1.77777776; /* 16:9 aspect ratio */
+    static readonly ASPECT_RATIO: number = 1.77777776; /* 16:9 aspect ratio */
     _cameraFov: number = 62.63 * Math.PI/180;
 
     /* lighting */
@@ -88,12 +89,10 @@ export class Game {
     static GROUND_LAYER     = 0x01000000;
     static WALL_LAYER       = 0x02000000;
 
-    constructor(canvas){
+    constructor(canvas, engine: AbstractEngine){
         this.players = [];
         this.devices = [];
         this.canvas = canvas;
-        this.resizeCanvas(this.canvas);
-        let engine = new Engine(this.canvas);
         this.audioReady = createAudioEngine();
         this.engine = engine;
         engine.displayLoadingUI();
@@ -165,7 +164,7 @@ export class Game {
 
         /* if the user resizes the browser window, configure the engine to handle the resizing as well */
         window.addEventListener("resize", () => {
-            //this.resizeCanvas(this.canvas);
+            //Game.resizeCanvas(this.canvas);
             this.engine.resize();
         });
 
@@ -271,11 +270,12 @@ export class Game {
         }
     }
 
-    private resizeCanvas(canvas) : void {
+    /* Sizes the canvas to the largest 16:9 area that fits the window; called before the engine is created. */
+    public static resizeCanvas(canvas) : void {
         let winWidth = window.innerWidth;
         let winHeight = window.innerHeight;
 
-        let aspectRatio = this._aspectRatio;
+        let aspectRatio = Game.ASPECT_RATIO;
         let heightTimesAspect = Math.round(winHeight * aspectRatio);
 
         if (winWidth <= heightTimesAspect) {
@@ -458,8 +458,7 @@ function registerKeyboard(): void {
     });
 }
 
-const canvas = document.getElementById("renderCanvas");
-var game = new Game(canvas);
+const canvas = document.getElementById("renderCanvas") as HTMLCanvasElement;
 
 /* Babylon reads the keyboard from key events on the canvas, which fire only while it has focus,
    so key events anywhere else on the page are forwarded to it and the keyboard works without clicking the game first. */
@@ -474,57 +473,63 @@ var game = new Game(canvas);
     });
 });
 
-/* Page-facing hooks for controls outside the canvas: index.html reads and sets the CRT effect
-   through window.rooftopRampage and listens for "crtshaderchange" events on the canvas. */
-(window as any).rooftopRampage = {
-    isCRTShaderEffectEnabled: (): boolean => game.gameUI.crtShaderEffectEnabled,
-    setCRTShaderEffectEnabled: (enabled: boolean): void => game.gameUI.setCRTShaderEffectEnabled(enabled),
-    isSoundEnabled: (): boolean => isSoundEnabled(),
-    setSoundEnabled: (enabled: boolean): void => setSoundEnabled(enabled)
-};
-const dispatchCRTShaderChange = (enabled: boolean) => {
-    canvas.dispatchEvent(new CustomEvent("crtshaderchange", { detail: { enabled: enabled } }));
-};
-game.gameUI.onCRTShaderEffectChangedObservable.add(dispatchCRTShaderChange);
-/* The constructor sets the initial CRT state before this subscription exists, so announce it once here. */
-dispatchCRTShaderChange(game.gameUI.crtShaderEffectEnabled);
+/* The renderer is chosen asynchronously, so the game and its page hooks start once the engine exists. */
+Game.resizeCanvas(canvas);
+createRenderEngine(canvas).then((engine) => {
+    const game = new Game(canvas, engine);
 
-/* Sound: browsers keep the AudioContext suspended until a click, tap or key press on the page.
-   Any such interaction starts audio unless the player muted it, and index.html listens for "soundchange" events on the canvas. */
-let audio: { engine: AudioEngineV2, audioContext: AudioContext } | null = null;
-let soundMuted = false;
-const isSoundEnabled = (): boolean => !!audio && !soundMuted && audio.engine.state === "running";
-const dispatchSoundChange = () => {
-    canvas.dispatchEvent(new CustomEvent("soundchange", { detail: { enabled: isSoundEnabled() } }));
-};
-const resumeAudio = () => {
-    if (audio && audio.audioContext.state !== "running") {
-        audio.audioContext.resume();
-    }
-};
-const setSoundEnabled = (enabled: boolean): void => {
-    if (!audio) {
-        return;
-    }
-    soundMuted = !enabled;
-    audio.engine.volume = enabled ? 1 : 0;
-    if (enabled) {
-        resumeAudio();
-    }
-    dispatchSoundChange();
-};
-game.audioReady.then((ready) => {
-    audio = ready;
-    audio.audioContext.addEventListener("statechange", dispatchSoundChange);
-    const resumeOnInteraction = () => {
-        if (!soundMuted) {
-            resumeAudio();
+    /* Page-facing hooks for controls outside the canvas: index.html reads and sets the CRT effect
+       through window.rooftopRampage and listens for "crtshaderchange" events on the canvas. */
+    (window as any).rooftopRampage = {
+        isCRTShaderEffectEnabled: (): boolean => game.gameUI.crtShaderEffectEnabled,
+        setCRTShaderEffectEnabled: (enabled: boolean): void => game.gameUI.setCRTShaderEffectEnabled(enabled),
+        isSoundEnabled: (): boolean => isSoundEnabled(),
+        setSoundEnabled: (enabled: boolean): void => setSoundEnabled(enabled)
+    };
+    const dispatchCRTShaderChange = (enabled: boolean) => {
+        canvas.dispatchEvent(new CustomEvent("crtshaderchange", { detail: { enabled: enabled } }));
+    };
+    game.gameUI.onCRTShaderEffectChangedObservable.add(dispatchCRTShaderChange);
+    /* The constructor sets the initial CRT state before this subscription exists, so announce it once here. */
+    dispatchCRTShaderChange(game.gameUI.crtShaderEffectEnabled);
+
+    /* Sound: browsers keep the AudioContext suspended until a click, tap or key press on the page.
+       Any such interaction starts audio unless the player muted it, and index.html listens for "soundchange" events on the canvas. */
+    let audio: { engine: AudioEngineV2, audioContext: AudioContext } | null = null;
+    let soundMuted = false;
+    const isSoundEnabled = (): boolean => !!audio && !soundMuted && audio.engine.state === "running";
+    const dispatchSoundChange = () => {
+        canvas.dispatchEvent(new CustomEvent("soundchange", { detail: { enabled: isSoundEnabled() } }));
+    };
+    const resumeAudio = () => {
+        if (audio && audio.audioContext.state !== "running") {
+            audio.audioContext.resume();
         }
     };
-    /* Touch presses only count as a user gesture on release, so pointerup and touchend are listened for as well. */
-    ["pointerdown", "pointerup", "touchend", "keydown"].forEach((type) => {
-        document.addEventListener(type, resumeOnInteraction, true);
-    });
+    const setSoundEnabled = (enabled: boolean): void => {
+        if (!audio) {
+            return;
+        }
+        soundMuted = !enabled;
+        audio.engine.volume = enabled ? 1 : 0;
+        if (enabled) {
+            resumeAudio();
+        }
+        dispatchSoundChange();
+    };
+    game.audioReady.then((ready) => {
+        audio = ready;
+        audio.audioContext.addEventListener("statechange", dispatchSoundChange);
+        const resumeOnInteraction = () => {
+            if (!soundMuted) {
+                resumeAudio();
+            }
+        };
+        /* Touch presses only count as a user gesture on release, so pointerup and touchend are listened for as well. */
+        ["pointerdown", "pointerup", "touchend", "keydown"].forEach((type) => {
+            document.addEventListener(type, resumeOnInteraction, true);
+        });
+        dispatchSoundChange();
+    }, () => { /* loadSounds reports the missing Web Audio. */ });
     dispatchSoundChange();
-}, () => { /* loadSounds reports the missing Web Audio. */ });
-dispatchSoundChange();
+});
