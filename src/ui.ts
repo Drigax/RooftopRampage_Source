@@ -1,6 +1,9 @@
 import { Game } from "./game"
 import { Player } from "./player"
-import { AdvancedDynamicTexture, Grid, Image, GUI3DManager, Button, Control, TextBlock, Ellipse } from "@babylonjs/gui"
+import { AdvancedDynamicTexture, Grid, Image, GUI3DManager, Button, Control, TextBlock, Ellipse, Rectangle, StackPanel } from "@babylonjs/gui"
+import { PALETTE_COLORS } from "./effects"
+import { PostGameMenu, POST_GAME_OPTIONS, POST_GAME_LABELS } from "./postGame"
+import { Session } from "./session"
 import { StaticSound } from "@babylonjs/core/AudioV2"
 import { loadSound } from "./audio"
 import { DeviceType } from "@babylonjs/core/DeviceInput"
@@ -25,6 +28,20 @@ export class GameUI {
     private _startMenuControls: Control[] = [];
     private _mainMenuControls: Control[] = [];
     private _battleUiControls: Control[] = [];
+    /* Per player: one pip per stock, filled while the stock remains, and the session's win count. */
+    private _stockPips: Rectangle[][] = [];
+    private _scoreLabels: TextBlock[] = [];
+    /* Post-game menu: the result, the session score, one row per option with each player's icon on the option they
+       hover, and the countdown. */
+    private _postGamePanel: Rectangle;
+    private _postGameResultLabel: TextBlock;
+    private _postGameScoreLabel: TextBlock;
+    private _postGameOptionLabels: TextBlock[] = [];
+    /* Indexed by option, then player. */
+    private _postGameIcons: Image[][] = [];
+    private _postGameCountdownLabel: TextBlock;
+    /* Seconds since each player selected, for the selection bounce; null before they select. */
+    private _postGameSelectedTime: (number | null)[] = [];
     private _howToPlayControls: Control[] = [];
     private _creditsControls: Control[] = [];
     private _mainMenuButtonGrid: Grid;
@@ -288,6 +305,7 @@ export class GameUI {
         this._guiOverlayTexture.addControl(this._playerHealthBarGrid);
         this._playerHealthBarGrid.addRowDefinition(0.05);
         this._playerHealthBarGrid.addRowDefinition(0.1);
+        this._playerHealthBarGrid.addRowDefinition(0.06);
 
         this._playerHealthBarGrid.addColumnDefinition(0.05);
         this._playerHealthBarGrid.addColumnDefinition(0.3);
@@ -295,7 +313,7 @@ export class GameUI {
         this._playerHealthBarGrid.addColumnDefinition(0.3);
         this._playerHealthBarGrid.addColumnDefinition(0.05);
         this._playerHealthBarGrid.width = "100%";
-        this._playerHealthBarGrid.height = "15%";
+        this._playerHealthBarGrid.height = "21%";
         this._playerHealthBarGrid.top = 0;
         this._playerHealthBarGrid.verticalAlignment = Control.VERTICAL_ALIGNMENT_TOP;
 
@@ -338,6 +356,41 @@ export class GameUI {
         this._player2HealthBarFill.zIndex = 1
         this._playerHealthBarGrid.addControl(this._player2HealthBarFill, 1, 3);
 
+        /* stocks and wins under each health bar */
+        [1, 3].forEach((column, player) => {
+            const row = new StackPanel("Player" + (player + 1) + "StockRow");
+            row.isVertical = false;
+            row.height = "100%";
+            row.horizontalAlignment = player === 0 ? Control.HORIZONTAL_ALIGNMENT_LEFT : Control.HORIZONTAL_ALIGNMENT_RIGHT;
+            const color = (PALETTE_COLORS[player] || PALETTE_COLORS[0]).toHexString();
+            const pips: Rectangle[] = [];
+            for (let stock = 0; stock < Player.STOCKS_PER_GAME; stock++) {
+                const pip = new Rectangle("Player" + (player + 1) + "StockPip" + stock);
+                pip.height = "14px";
+                pip.thickness = 2;
+                pip.color = "black";
+                pip.background = color;
+                pip.paddingRight = "4px";
+                pip.width = "18px";
+                pips.push(pip);
+                row.addControl(pip);
+            }
+            const score = new TextBlock("Player" + (player + 1) + "Score", "WINS 0");
+            score.width = "120px";
+            score.fontFamily = "PressStart2P";
+            score.fontSize = 12;
+            score.color = "black";
+            score.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+            score.paddingLeft = "8px";
+            row.addControl(score);
+            this._playerHealthBarGrid.addControl(row, 2, column);
+            this._stockPips.push(pips);
+            this._scoreLabels.push(score);
+            this._battleUiControls.push(row, ...pips, score);
+        });
+
+        this.createPostGameMenu();
+
         this._battleUiControls.push(this._playerHealthBarGrid,
             this._player1HealthNameLabel, this._player1HealthBarBorder, this._player1HealthBarFill, this._player1HealthBarBackground,
             this._player2HealthNameLabel, this._player2HealthBarBorder, this._player2HealthBarFill, this._player2HealthBarBackground);
@@ -356,6 +409,123 @@ export class GameUI {
     public showBattleUi(): void {
         this.hideGui();
         this.showControls(this._battleUiControls);
+    }
+
+    /* Fills PLAYER's first STOCKS pips and empties the rest. */
+    public setPlayerStocks(player: number, stocks: number): void {
+        const color = (PALETTE_COLORS[player] || PALETTE_COLORS[0]).toHexString();
+        (this._stockPips[player] || []).forEach((pip, stock) => {
+            pip.background = stock < stocks ? color : "transparent";
+        });
+    }
+
+    public setPlayerScore(player: number, score: number): void {
+        if (this._scoreLabels[player]) {
+            this._scoreLabels[player].text = "WINS " + score;
+        }
+    }
+
+    private createPostGameMenu(): void {
+        const label = (name: string, fontSize: number, color: string = "white"): TextBlock => {
+            const text = new TextBlock(name, "");
+            text.fontFamily = "PressStart2P";
+            text.fontSize = fontSize;
+            text.color = color;
+            text.outlineColor = "black";
+            text.outlineWidth = 4;
+            return text;
+        };
+        this._postGamePanel = new Rectangle("PostGamePanel");
+        this._postGamePanel.width = "56%";
+        this._postGamePanel.height = "56%";
+        this._postGamePanel.top = "6%";
+        this._postGamePanel.thickness = 4;
+        this._postGamePanel.color = "black";
+        this._postGamePanel.cornerRadius = 8;
+        this._postGamePanel.background = "rgba(20, 24, 48, 0.82)";
+        this._postGamePanel.isVisible = false;
+        this._guiOverlayTexture.addControl(this._postGamePanel);
+
+        const grid = new Grid("PostGameGrid");
+        grid.addRowDefinition(0.24);
+        grid.addRowDefinition(0.14);
+        POST_GAME_OPTIONS.forEach(() => grid.addRowDefinition(0.18));
+        grid.addRowDefinition(0.16);
+        grid.addColumnDefinition(0.18);
+        grid.addColumnDefinition(0.64);
+        grid.addColumnDefinition(0.18);
+        this._postGamePanel.addControl(grid);
+
+        this._postGameResultLabel = label("PostGameResult", 24);
+        grid.addControl(this._postGameResultLabel, 0, 1);
+        this._postGameScoreLabel = label("PostGameScore", 16, "#ffd75e");
+        grid.addControl(this._postGameScoreLabel, 1, 1);
+
+        POST_GAME_OPTIONS.forEach((option, row) => {
+            const optionLabel = label("PostGameOption" + option, 20);
+            optionLabel.text = POST_GAME_LABELS[row];
+            optionLabel.isPointerBlocker = true;
+            optionLabel.hoverCursor = "pointer";
+            optionLabel.onPointerClickObservable.add(() => {
+                this._game.selectPostGameOptionByPointer(option);
+            });
+            grid.addControl(optionLabel, 2 + row, 1);
+            this._postGameOptionLabels.push(optionLabel);
+
+            const icons: Image[] = [];
+            [0, 2].forEach((column, player) => {
+                const icon = new Image("PostGameIcon" + option + "Player" + player);
+                icon.width = "64px";
+                icon.height = "64px";
+                icon.cellWidth = 32;
+                icon.cellHeight = 32;
+                icon.stretch = Image.STRETCH_UNIFORM;
+                grid.addControl(icon, 2 + row, column);
+                icons.push(icon);
+            });
+            this._postGameIcons.push(icons);
+        });
+
+        this._postGameCountdownLabel = label("PostGameCountdown", 16);
+        grid.addControl(this._postGameCountdownLabel, 2 + POST_GAME_OPTIONS.length, 1);
+    }
+
+    /* Opens the post-game menu over the battle HUD with RESULT as its heading; icons show each player's fighter in their palette. */
+    public showPostGame(result: string, session: Session, menu: PostGameMenu): void {
+        this.hideGui();
+        this.showControls(this._battleUiControls);
+        this.showControls([this._postGamePanel]);
+        this._postGameResultLabel.text = result;
+        this._postGameScoreLabel.text = session.players.map((player) => player.score).join(" - ");
+        this._postGameIcons.forEach((icons) => icons.forEach((icon, player) => {
+            icon.source = "./Sprites/Fighter" + (session.players[player].palette + 1) + ".png";
+        }));
+        this._postGameSelectedTime = menu.choices.map(() => null);
+        this.updatePostGame(menu, 0);
+    }
+
+    /* Shows each player's icon on their hovered option, idle while choosing and attacking with a bounce once they select;
+       a selected option's label turns gold. */
+    public updatePostGame(menu: PostGameMenu, elapsed: number): void {
+        const idleFrame = 0;
+        const selectedFrame = 121;
+        menu.choices.forEach((choice, player) => {
+            if (choice.selected !== null) {
+                this._postGameSelectedTime[player] = (this._postGameSelectedTime[player] ?? -elapsed) + elapsed;
+            }
+            const bounce = 1 + 0.5 * Math.max(0, 1 - (this._postGameSelectedTime[player] ?? 1) / 0.25);
+            POST_GAME_OPTIONS.forEach((option, row) => {
+                const icon = this._postGameIcons[row][player];
+                icon.isVisible = choice.hovered === option;
+                icon.cellId = choice.selected === option ? selectedFrame : idleFrame;
+                icon.scaleY = choice.selected === option ? bounce : 1;
+                icon.scaleX = icon.scaleY;
+            });
+        });
+        POST_GAME_OPTIONS.forEach((option, row) => {
+            this._postGameOptionLabels[row].color = menu.choices.some((choice) => choice.selected === option) ? "#ffd75e" : "white";
+        });
+        this._postGameCountdownLabel.text = String(Math.ceil(menu.timeLeft));
     }
 
     private createHowToPlayMenu(): void {

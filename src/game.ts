@@ -16,6 +16,9 @@ import "@babylonjs/loaders/glTF"
 import { Player, HitEvent } from "./player";
 import { CpuPlayer } from "./cpuPlayer";
 import { GameUI } from "./ui";
+import { Session } from "./session";
+import { Effects } from "./effects";
+import { PostGameMenu, PostGameOption } from "./postGame";
 import { CubeTexture } from "@babylonjs/core/Materials/Textures/cubeTexture";
 import { createAudioEngine, loadSound } from "./audio";
 
@@ -33,6 +36,16 @@ export class Game {
 
     /* game state related variables */
     inMenu: boolean;
+    /* The session in progress, from a One Player or Two Players choice until the players return to the main menu; null in the menus. */
+    session: Session | null = null;
+    /* Game end: a player losing their last stock starts GAME_END_DELAY (seconds; 0 is idle), after which the post-game menu opens. */
+    static readonly GAME_END_DELAY = 1.5;
+    _gameEndTimer = 0;
+    /* The post-game menu while it is open, otherwise null. */
+    postGame: PostGameMenu | null = null;
+    /* Each player's menu input on the previous frame, so the post-game menu reacts to presses rather than held inputs. */
+    _previousMenuInputs: { y: number, confirm: boolean }[] = [];
+    effects: Effects;
     /* True while "Press ANY BUTTON to start" waits for a key, click, tap or gamepad button. */
     _onTitleScreen = false;
     /* Devices that register before the assets finish loading; players are created from them once the sprites exist. */
@@ -101,6 +114,7 @@ export class Game {
         this.deviceSourceManager = new DeviceSourceManager(engine);
         this.gameScene = gameScene;
         this.initializeCamera();
+        this.effects = new Effects(gameScene, this.mainCamera, Game.DEFAULT_LAYER);
         this.gameUI = new GameUI(this);
 
         this.deviceSourceManager.onDeviceConnectedObservable.add((device) => {
@@ -122,6 +136,7 @@ export class Game {
 
         this.gameScene.onBeforeRenderObservable.add(() => {
             this.pollTitleScreenGamepads();
+            this.updateGameEnd(this.engine.getDeltaTime() / 1000);
         });
 
         this.gameScene.onBeforeRenderObservable.add(() => {
@@ -369,13 +384,17 @@ export class Game {
     }
 
     private loadCharacterAssets() : Promise<any> {
-        Player.player1SpriteManager = new SpriteManager("Player1SpriteManager", "./Sprites/Fighter1.png", 1, {width: 32, height: 32}, this.gameScene, 0.01, Texture.NEAREST_SAMPLINGMODE );
-        Player.player2SpriteManager = new SpriteManager("Player2SpriteManager", "./Sprites/Fighter2.png", 1, {width: 32, height: 32}, this.gameScene, 0.01, Texture.NEAREST_SAMPLINGMODE );
+        /* Capacity for every player, so both players can share a palette. */
+        Player.paletteSpriteManagers = ["./Sprites/Fighter1.png", "./Sprites/Fighter2.png"].map((url, palette) =>
+            new SpriteManager("GunmanPalette" + palette + "SpriteManager", url, this._maxPlayers, {width: 32, height: 32}, this.gameScene, 0.01, Texture.NEAREST_SAMPLINGMODE));
         return Promise.resolve();
     }
 
+    /* Starts a game for the session in progress: fresh players with full stocks, scores carried over. */
     private restart(): void {
         console.log("Restarting game!");
+        this._gameEndTimer = 0;
+        this.postGame = null;
         this.players.forEach((player) => {
             player.dispose();
         });
@@ -383,32 +402,116 @@ export class Game {
 
         for (let i = 0; i < this.devices.length && i < this._currentMaxPlayers; ++i){
             const device = this.devices[i];
-            let player = new Player(this, this.gameScene, i, this.deviceSourceManager.getDeviceSource(device.deviceType, device.deviceSlot), true, device.deviceType == DeviceType.Touch);
+            let player = new Player(this, this.gameScene, i, this.deviceSourceManager.getDeviceSource(device.deviceType, device.deviceSlot), true, device.deviceType == DeviceType.Touch, this.session.players[i].palette);
 
             this.players.push(player);
 
         }
         for (let i = this.players.length; i < this._maxPlayers; ++i){
-            let cpuPlayer = new CpuPlayer(this, this.gameScene, i, null, true);
+            let cpuPlayer = new CpuPlayer(this, this.gameScene, i, null, true, this.session.players[i].palette);
             this.players.push(cpuPlayer);
         }
 
         this.players.forEach((player) => {
+            const index = player.getIndex();
+            this.gameUI.setPlayerStocks(index, Player.STOCKS_PER_GAME);
+            this.gameUI.setPlayerScore(index, this.session.players[index].score);
+            player.onStockLost.add((stocks) => {
+                this.gameUI.setPlayerStocks(index, stocks);
+                if (stocks === 0 && this._gameEndTimer <= 0 && !this.postGame){
+                    this._gameEndTimer = Game.GAME_END_DELAY;
+                }
+            });
             player.onHealthChanged.add((health) => {
                 this.gameUI.setPlayerHealthPercent(player.getIndex(), player.getHealth()/player.getMaxHealth())
             });
         });
     }
 
+    /* Runs the game end timer, then the post-game menu. */
+    private updateGameEnd(elapsed: number): void {
+        if (this._gameEndTimer > 0){
+            this._gameEndTimer -= elapsed;
+            if (this._gameEndTimer <= 0){
+                this.endGame();
+            }
+        } else if (this.postGame){
+            this.updatePostGame(elapsed);
+        }
+    }
+
+    /* Reads each human player's menu input: up and down move their cursor, a light attack or jump press selects.
+       CPU players chose Rematch when the menu opened. */
+    private updatePostGame(elapsed: number): void {
+        const menu = this.postGame;
+        this.players.forEach((player, index) => {
+            if (this.session.players[index].isCpu){
+                return;
+            }
+            const input = player.getMenuInput();
+            const previous = this._previousMenuInputs[index] || input;
+            if (Math.abs(input.y) >= 0.5 && Math.abs(previous.y) < 0.5){
+                menu.move(index, input.y > 0 ? -1 : 1);
+            }
+            if (input.confirm && !previous.confirm){
+                menu.select(index);
+            }
+            this._previousMenuInputs[index] = input;
+        });
+        menu.tick(elapsed);
+        this.gameUI.updatePostGame(menu, elapsed);
+        const outcome = menu.outcome();
+        if (outcome === PostGameOption.Rematch){
+            this.restart();
+            this.gameUI.showBattleUi();
+        } else if (outcome === PostGameOption.Exit){
+            this.endBattle();
+        }
+    }
+
+    /* Selects OPTION for the player using the keyboard, who also holds the mouse, or for player 1 when no one does. */
+    public selectPostGameOptionByPointer(option: PostGameOption): void {
+        if (!this.postGame){
+            return;
+        }
+        const keyboardPlayer = this.devices.findIndex((device, index) => index < this.players.length
+            && !this.session.players[index].isCpu && device.deviceType === DeviceType.Keyboard);
+        this.postGame.select(keyboardPlayer >= 0 ? keyboardPlayer : 0, option);
+    }
+
+    /* Records the game in the session and opens the post-game menu: the one player with stocks left wins, otherwise it is a draw. */
+    private endGame(): void {
+        if (!this.session){
+            return;
+        }
+        const standing = this.players.filter((player) => player.getStocks() > 0);
+        const winner = standing.length === 1 ? standing[0].getIndex() : null;
+        this.session.recordGameResult(winner);
+        this.players.forEach((player) => {
+            player.setEnabled(false);
+            this.gameUI.setPlayerScore(player.getIndex(), this.session.players[player.getIndex()].score);
+        });
+        this.postGame = new PostGameMenu(this.players.length);
+        this.session.players.forEach((sessionPlayer, index) => {
+            if (sessionPlayer.isCpu){
+                this.postGame.select(index, PostGameOption.Rematch);
+            }
+        });
+        /* A held button carries over as already pressed, so only a new press selects. */
+        this._previousMenuInputs = this.players.map((player) => player.getMenuInput());
+        this.gameUI.showPostGame(winner === null ? "DRAW" : "PLAYER " + (winner + 1) + " WINS", this.session, this.postGame);
+    }
+
+    /* Starts a session against a CPU player 2, leaving a connected second device unused. */
     public startOnePlayer(): void{
-        /* temporarily remove player 2 if connected. */
         this._currentMaxPlayers = 1;
-        /* instantiate CPU player as player 2 */
+        this.session = new Session(this._maxPlayers, this._maxPlayers - this._currentMaxPlayers);
         this.startBattle();
     }
 
     public startTwoPlayer(): void{
         this._currentMaxPlayers = 2;
+        this.session = new Session(this._maxPlayers);
         this.startBattle();
     }
 
@@ -420,8 +523,17 @@ export class Game {
         this._battleMusic?.play();
     }
 
+    /* Ends the session and returns to the main menu, where each connected device has a waiting player again. */
     private endBattle(): void {
-        /* undo whatever temporary removal of player 2 we did */
+        this.session = null;
+        this.postGame = null;
+        this._gameEndTimer = 0;
+        this.players.forEach((player) => player.dispose());
+        this.players = [];
+        for (let i = 0; i < this.devices.length && i < this._maxPlayers; ++i){
+            const device = this.devices[i];
+            this.players.push(new Player(this, this.gameScene, i, this.deviceSourceManager.getDeviceSource(device.deviceType, device.deviceSlot), false, device.deviceType == DeviceType.Touch));
+        }
         this.inMenu = true;
         this._battleMusic?.stop();
         this.gameUI.showMainMenu();
@@ -484,7 +596,26 @@ createRenderEngine(canvas).then((engine) => {
         isCRTShaderEffectEnabled: (): boolean => game.gameUI.crtShaderEffectEnabled,
         setCRTShaderEffectEnabled: (enabled: boolean): void => game.gameUI.setCRTShaderEffectEnabled(enabled),
         isSoundEnabled: (): boolean => isSoundEnabled(),
-        setSoundEnabled: (enabled: boolean): void => setSoundEnabled(enabled)
+        setSoundEnabled: (enabled: boolean): void => setSoundEnabled(enabled),
+        /* A copy of the session in progress, or null in the menus; read by tools/smoke-test.js. */
+        getSession: (): Session | null => game.session ? JSON.parse(JSON.stringify(game.session)) : null,
+        /* Each player's stocks, health, death state and stage position, plus whether a game result is showing. */
+        getMatchState: () => ({
+            players: game.players.map((player) => ({
+                stocks: player.getStocks(),
+                health: player.getHealth(),
+                dead: player.isDead(),
+                x: player.getTransform().position.x
+            })),
+            showingResult: game.postGame !== null
+        }),
+        /* A copy of the post-game menu while it is open, otherwise null. */
+        getPostGame: () => game.postGame ? JSON.parse(JSON.stringify(game.postGame)) : null,
+        /* Test controls for tools/smoke-test.js: knock a player out, or place one on the stage. */
+        debug: {
+            knockOut: (index: number): void => game.players[index]?.knockOut(),
+            placePlayer: (index: number, x: number): void => game.players[index]?.placeAt(x)
+        }
     };
     const dispatchCRTShaderChange = (enabled: boolean) => {
         canvas.dispatchEvent(new CustomEvent("crtshaderchange", { detail: { enabled: enabled } }));

@@ -3,13 +3,17 @@
  * Smoke test for a production build: serves BUILD_DIR, loads the game in headless Chromium and plays
  * the title -> menu -> one-player match flow with keyboard and mouse input and toggles the CRT effect, once on
  * WebGPU (SwiftShader) and once with ?renderer=webgl. Then checks, on WebGPU, that a mouse click and an emulated
- * gamepad (connected after load, and present from page load) each leave the title screen.
+ * gamepad (connected after load, and present from page load) each leave the title screen, and plays a two-player game
+ * (keyboard and emulated gamepad) through a lost stock, the getup attack and the game's end, then the post-game menu:
+ * a gamepad Rematch with the countdown choosing for the keyboard player, and a keyboard Exit to the main menu.
  *
  * Usage: node tools/smoke-test.js [BUILD_DIR=dist] [SHOT_DIR=smoke-shots]
  *   npm run build && npm run smoke
  *
  * Fails (exit 1) on a page error, a failed or 4xx/5xx request, a console error, a sound that fails to
- * load, a step that leaves the canvas unchanged, a SOUND switch that is off after the first key press, a renderer
+ * load, a step that leaves the canvas unchanged, a SOUND switch that is off after the first key press, a one-player
+ * session other than player 1 against a CPU player 2 in the other palette with no score, a stock, getup, game-end
+ * or post-game state other than the expected one, a renderer
  * other than the one requested, or a request to cdn.babylonjs.com (Babylon's runtime GLSL-to-WGSL translators).
  * Headless Chromium starts audio without a user gesture, so gesture unlocking itself needs a real browser.
  * Screenshots of each step are written to SHOT_DIR.
@@ -149,9 +153,18 @@ function emulateGamepad(presentAtLoad) {
         console.log(`${scenario}, SOUND switch: ${soundBefore} before the first key press, ${soundAfter} after`);
         if (soundAfter !== "true") fail("SOUND switch: off after the first key press");
 
+        const sessionInMenu = await page.evaluate(() => window.rooftopRampage.getSession());
+        if (sessionInMenu !== null) fail(`session: expected none in the menu, got ${JSON.stringify(sessionInMenu)}`);
         const box = await canvas.boundingBox();
         await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.63);
         await waitForChange("One Player click", menu, name("3-match"));
+        const session = await page.evaluate(() => window.rooftopRampage.getSession());
+        console.log(`${scenario}, session: ${JSON.stringify(session)}`);
+        const sessionPlayers = session?.players || [];
+        if (sessionPlayers.length !== 2 || sessionPlayers[0].isCpu || !sessionPlayers[1].isCpu
+            || sessionPlayers[0].palette === sessionPlayers[1].palette || sessionPlayers.some((p) => p.score !== 0)) {
+            fail(`session: expected player 1 against a CPU player 2 in another palette, scores 0; got ${JSON.stringify(session)}`);
+        }
         /* Let the match intro settle so the play check measures player movement. */
         await page.waitForTimeout(2000);
         const match = await shot(name("3-match"));
@@ -194,6 +207,104 @@ function emulateGamepad(presentAtLoad) {
         await page.waitForTimeout(300);
         await page.evaluate(() => window.__smokePad.press(0, false));
         await waitForChange("button A on title", title, `${slug(scenario)}-3-menu`);
+        await page.close();
+    }
+
+    /* Stocks: player 1 loses a stock next to player 2, gets up with the getup attack, then loses the last stock. */
+    {
+        const scenario = "stocks";
+        const { page, canvas, shot, waitForChange, fail } = await openGame(scenario, emulateGamepad(true));
+        const name = (step) => `${slug(scenario)}-${step}`;
+        const state = () => page.evaluate(() => window.rooftopRampage.getMatchState());
+        /* Player timers count capped frame time, so headless rendering at 15 fps slows them; poll instead of sleeping. */
+        const waitForState = async (predicate, timeoutMs) => {
+            const deadline = Date.now() + timeoutMs;
+            let s = await state();
+            while (!predicate(s) && Date.now() < deadline) {
+                await page.waitForTimeout(100);
+                s = await state();
+            }
+            return s;
+        };
+        const expect = (step, ok, detail) => {
+            console.log(`${scenario}, ${step}: ${ok ? "ok" : "FAILED"} ${JSON.stringify(detail)}`);
+            if (!ok) fail(`${step}: ${JSON.stringify(detail)}`);
+        };
+        const title = await shot(name("1-title"));
+        await page.keyboard.press("Enter");
+        const menu = await waitForChange("key press on title", title, name("2-menu"));
+        const box = await canvas.boundingBox();
+        await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.73);
+        await waitForChange("Two Players click", menu, name("3-match"));
+        await page.waitForTimeout(2000);
+        const session = await page.evaluate(() => window.rooftopRampage.getSession());
+        expect("two-player session", session?.players.length === 2 && session.players.every((p) => !p.isCpu), session);
+
+        await page.evaluate(() => { window.rooftopRampage.debug.placePlayer(0, 0); window.rooftopRampage.debug.placePlayer(1, 0.6); });
+        await page.waitForTimeout(300);
+        await page.evaluate(() => window.rooftopRampage.debug.knockOut(0));
+        let s = await state();
+        expect("first stock lost", s.players[0].stocks === 1 && s.players[0].dead && s.players[1].stocks === 2, s);
+
+        s = await waitForState((s) => !s.players[0].dead, 40000);
+        for (let i = 0; i < 3; i++) await shot(name(`4-getup-${i}`));
+        const separated = (s) => Math.abs(s.players[0].x - s.players[1].x) >= 3.99;
+        s = await waitForState(separated, 15000);
+        expect("getup attack", !s.players[0].dead && s.players[0].health === 100 && s.players[1].health === 100
+            && separated(s), { separation: Math.abs(s.players[0].x - s.players[1].x), ...s });
+
+        /* Player 2 gets up with player 1 pinned against the right wall: player 1 cannot be knocked 4 units away,
+           so it is moved to the far side of player 2. */
+        await page.evaluate(() => { window.rooftopRampage.debug.placePlayer(1, 6.3); window.rooftopRampage.debug.placePlayer(0, 7.3); });
+        await page.waitForTimeout(300);
+        await page.evaluate(() => window.rooftopRampage.debug.knockOut(1));
+        s = await waitForState((s) => !s.players[1].dead, 40000);
+        s = await waitForState(separated, 15000);
+        expect("getup attack against a wall", separated(s) && s.players[0].x < s.players[1].x && s.players[1].stocks === 1,
+            { separation: Math.abs(s.players[0].x - s.players[1].x), ...s });
+
+        await page.evaluate(() => window.rooftopRampage.debug.knockOut(0));
+        s = await waitForState((s) => s.showingResult, 10000);
+        const result = await page.evaluate(() => window.rooftopRampage.getSession());
+        await shot(name("5-result"));
+        expect("game end", s.showingResult && s.players[0].stocks === 0 && s.players[1].stocks === 1 && result.players[0].score === 0
+            && result.players[1].score === 1 && result.levelPicker === 0 && result.gamesPlayed === 1, { ...s, session: result });
+
+        const postGame = () => page.evaluate(() => window.rooftopRampage.getPostGame());
+        let pg = await postGame();
+        expect("post-game menu opens on Rematch", pg?.choices.every((c) => c.hovered === 0 && c.selected === null) && pg.timeLeft > 8, pg);
+
+        /* Player 1 (the gamepad) chooses Rematch with A; the countdown chooses the hovered Rematch for player 2. */
+        await page.evaluate(() => window.__smokePad.press(0, true));
+        await page.waitForTimeout(300);
+        await page.evaluate(() => window.__smokePad.press(0, false));
+        pg = await postGame();
+        await shot(name("6-post-game"));
+        expect("gamepad selects Rematch", pg?.choices[0].selected === 0 && pg.choices[1].selected === null, pg);
+        s = await waitForState((s) => !s.showingResult, 15000);
+        await page.waitForTimeout(1000);
+        s = await state();
+        await shot(name("7-rematch"));
+        expect("countdown starts the rematch", !s.showingResult && s.players.every((p) => p.stocks === 2 && !p.dead && p.health === 100), s);
+
+        /* Second game: player 1 loses both stocks; player 2 (the keyboard) moves down to Exit and confirms with J. */
+        await page.evaluate(() => window.rooftopRampage.debug.knockOut(0));
+        await waitForState((s) => s.players[0].dead, 5000);
+        await waitForState((s) => !s.players[0].dead, 40000);
+        await page.evaluate(() => window.rooftopRampage.debug.knockOut(0));
+        s = await waitForState((s) => s.showingResult, 10000);
+        expect("second game ends", s.showingResult, s);
+        /* Menus poll input once a frame, so each key is held for several frames. */
+        const tap = async (key) => { await page.keyboard.down(key); await page.waitForTimeout(200); await page.keyboard.up(key); await page.waitForTimeout(200); };
+        await tap("KeyS");
+        pg = await postGame();
+        expect("keyboard moves to Exit", pg?.choices[1].hovered === 1 && pg.choices[1].selected === null, pg);
+        await tap("KeyJ");
+        await page.waitForTimeout(1500);
+        const afterExit = await page.evaluate(() => window.rooftopRampage.getSession());
+        s = await state();
+        await shot(name("8-exit"));
+        expect("Exit returns to the main menu", afterExit === null && !s.showingResult && s.players.length === 2, { session: afterExit, ...s });
         await page.close();
     }
 

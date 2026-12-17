@@ -46,8 +46,8 @@ export class CpuPlayer extends Player{
     private behaviorSwitchTimerCurrent = 0;
 
 
-    constructor(game: Game, scene: Scene, playerIndex: number, deviceSource: DeviceSource<any>, enabled: boolean = false) {
-        super(game, scene, playerIndex, deviceSource, enabled);
+    constructor(game: Game, scene: Scene, playerIndex: number, deviceSource: DeviceSource<any>, enabled: boolean = false, palette: number = playerIndex) {
+        super(game, scene, playerIndex, deviceSource, enabled, false, palette);
         console.log("Player - " + playerIndex + " is CPU!");
     }
 

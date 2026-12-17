@@ -1,0 +1,126 @@
+import { Scene } from "@babylonjs/core/scene";
+import { Mesh, MeshBuilder } from "@babylonjs/core/Meshes";
+import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import { Color3, Vector3 } from "@babylonjs/core/Maths/math";
+import { TargetCamera } from "@babylonjs/core/Cameras";
+
+/* Colors per gunman palette: blue for Fighter1, orange for Fighter2. */
+export const PALETTE_COLORS: Color3[] = [new Color3(0.35, 0.6, 1), new Color3(1, 0.5, 0.15)];
+
+/* A running effect; update returns false once the effect has finished and disposed itself. */
+interface ActiveEffect {
+    update(elapsed: number): boolean;
+}
+
+/* Cosmetic effects timed by render time. They never feed back into gameplay. */
+export class Effects {
+    private _effects: ActiveEffect[] = [];
+    private _shakeRemaining = 0;
+    private _shakeMagnitude = 0;
+    private _cameraRest: Vector3 | null = null;
+
+    /* Layer mask for effect meshes, so the camera draws them and the gameplay raycasts never pick them. */
+    constructor(private _scene: Scene, private _camera: TargetCamera, private _layerMask: number) {
+        _scene.onBeforeRenderObservable.add(() => {
+            this._update(_scene.getEngine().getDeltaTime() / 1000);
+        });
+    }
+
+    /* The getup attack's presentation: an aura burst around the player, a diamond glint at the eyes and a screen shake.
+       FLIPPED is true when the player faces -X. */
+    public getupBurst(position: Vector3, flipped: boolean, color: Color3): void {
+        this.auraBurst(position.add(new Vector3(0, 0.5, -0.3)), color);
+        this.eyeGlint(position.add(new Vector3(flipped ? -0.08 : 0.08, 0.82, -0.4)));
+        this.shake(0.35, 0.12);
+    }
+
+    /* Two rings and a flash that expand from POSITION and fade over 0.45 s; the rings reach a 2.4-unit radius, the getup attack's reach. */
+    public auraBurst(position: Vector3, color: Color3): void {
+        const duration = 0.45;
+        const flash = this._createMesh(MeshBuilder.CreateDisc("AuraFlash", { radius: 0.5, tessellation: 32 }, this._scene), color);
+        const rings = [0, 0.08].map((delay) => {
+            const ring = this._createMesh(MeshBuilder.CreateTorus("AuraRing", { diameter: 1, thickness: 0.06, tessellation: 40 }, this._scene), color);
+            ring.rotation.x = Math.PI / 2;
+            return { ring, delay };
+        });
+        [flash, ...rings.map((r) => r.ring)].forEach((mesh) => mesh.position.copyFrom(position));
+        let time = 0;
+        this._effects.push({
+            update: (elapsed) => {
+                time += elapsed;
+                const t = Math.min(time / duration, 1);
+                flash.scaling.setAll(0.6 + 2.6 * t);
+                flash.visibility = 0.5 * (1 - t);
+                rings.forEach(({ ring, delay }) => {
+                    const rt = Math.max(0, Math.min((time - delay) / duration, 1));
+                    ring.scaling.setAll(0.4 + 4.4 * rt);
+                    ring.visibility = rt > 0 ? 1 - rt : 0;
+                });
+                if (time >= duration + 0.08) {
+                    [flash, ...rings.map((r) => r.ring)].forEach((mesh) => mesh.dispose(false, true));
+                    return false;
+                }
+                return true;
+            }
+        });
+    }
+
+    /* A white diamond at POSITION that grows, spins a quarter turn and shrinks over 0.35 s. */
+    public eyeGlint(position: Vector3): void {
+        const duration = 0.35;
+        const glint = this._createMesh(MeshBuilder.CreateDisc("EyeGlint", { radius: 0.12, tessellation: 4 }, this._scene), Color3.White());
+        glint.position.copyFrom(position);
+        let time = 0;
+        this._effects.push({
+            update: (elapsed) => {
+                time += elapsed;
+                const t = Math.min(time / duration, 1);
+                const size = Math.sin(t * Math.PI);
+                glint.scaling.copyFromFloats(size * 0.6, size * 1.4, 1);
+                glint.rotation.z = t * Math.PI / 2;
+                if (t >= 1) {
+                    glint.dispose(false, true);
+                    return false;
+                }
+                return true;
+            }
+        });
+    }
+
+    /* Shakes the camera by up to MAGNITUDE units for DURATION seconds, easing out. */
+    public shake(duration: number, magnitude: number): void {
+        if (!this._cameraRest) {
+            this._cameraRest = this._camera.position.clone();
+        }
+        this._shakeRemaining = Math.max(this._shakeRemaining, duration);
+        this._shakeMagnitude = Math.max(this._shakeMagnitude, magnitude);
+    }
+
+    private _createMesh(mesh: Mesh, color: Color3): Mesh {
+        const material = new StandardMaterial(mesh.name + "Material", this._scene);
+        material.disableLighting = true;
+        material.emissiveColor = color;
+        material.backFaceCulling = false;
+        mesh.material = material;
+        mesh.isPickable = false;
+        mesh.layerMask = this._layerMask;
+        return mesh;
+    }
+
+    private _update(elapsed: number): void {
+        this._effects = this._effects.filter((effect) => effect.update(elapsed));
+        if (this._cameraRest) {
+            this._shakeRemaining -= elapsed;
+            if (this._shakeRemaining > 0) {
+                const strength = this._shakeMagnitude * Math.min(1, this._shakeRemaining * 4);
+                this._camera.position.copyFromFloats(this._cameraRest.x + (Math.random() * 2 - 1) * strength,
+                                                     this._cameraRest.y + (Math.random() * 2 - 1) * strength,
+                                                     this._cameraRest.z);
+            } else {
+                this._camera.position.copyFrom(this._cameraRest);
+                this._cameraRest = null;
+                this._shakeMagnitude = 0;
+            }
+        }
+    }
+}

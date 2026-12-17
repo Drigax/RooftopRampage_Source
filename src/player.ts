@@ -1,5 +1,6 @@
 import { AudioEngineV2, StaticSound } from "@babylonjs/core/AudioV2"
 import { IDisposable, Scene } from "@babylonjs/core/scene";
+import { Observer } from "@babylonjs/core/Misc/observable";
 import { Color3, Vector3 } from "@babylonjs/core/Maths";
 import { TransformNode, Mesh, MeshBuilder } from "@babylonjs/core/Meshes";
 import { Observable } from "@babylonjs/core/Misc"
@@ -10,6 +11,7 @@ import { DeviceSource, DeviceType, DualShockInput, SwitchInput, XboxInput} from 
 import { DualShockButton } from "@babylonjs/core/Gamepads/dualShockGamepad";
 import { Game } from "./game"
 import { loadSound } from "./audio"
+import { PALETTE_COLORS } from "./effects"
 
 
 class AnimationStateBase {
@@ -50,6 +52,10 @@ export class Attack extends AnimationState {
     hitCastVectors: Vector3[]; /* where should the hit detection ray go? */
     launchDirection: Vector3; /* where should the player be launched after being hit by this attack? */
     damage: number;
+    ignoresInvulnerability = false; /* does this attack hit a player who cannot be hit, such as one mid-dash or in hitstun? */
+    minSeparation = 0; /* when nonzero, the player hit ends up at least this far from the attacker once hitstun ends */
+    hitsOncePerUse = false; /* does this attack hit each player at most once per use? */
+    playersHit: Player[] = []; /* players this use has hit, for hitsOncePerUse; the attack's start clears it */
 }
 
 export class HitEvent {
@@ -66,8 +72,9 @@ export class Player implements IDisposable {
     protected _deltaTime: number; /* The time since the last frame, in seconds */
     private _maxDeltaTime: number = 0.0250; /* the max time we want to ever pass between two logical frames */
 
-    public static player1SpriteManager: SpriteManager;
-    public static player2SpriteManager: SpriteManager;
+    /* The gunman's sprite sheets, indexed by palette. */
+    public static paletteSpriteManagers: SpriteManager[] = [];
+    protected _palette: number;
 
     private _transform: TransformNode;
     private _spritePlayerTransform: TransformNode;
@@ -120,6 +127,16 @@ export class Player implements IDisposable {
     private _maxHealth: number = 100;
     private _dieTimer: number = 5;
     private _dieTimerCurrent: number;
+    /* Stocks left in this game. Losing a stock with one left gets the player up with the getup attack; losing the last one ends the game. */
+    public static readonly STOCKS_PER_GAME = 2;
+    /* Distance the getup attack guarantees between the players. */
+    public static readonly GETUP_MIN_SEPARATION = 4;
+    private _stocks: number = Player.STOCKS_PER_GAME;
+    /* Set by a hit with minSeparation: the attacker to keep away from, and how far, once hitstun ends. */
+    private _separateFrom: Player | null = null;
+    private _separation = 0;
+    private _renderObservers: Observer<Scene>[] = [];
+    private _disposed = false;
 
     /* physics related variables */
     private _gravity: Vector3 = new Vector3(0, -5, 0);
@@ -191,6 +208,7 @@ export class Player implements IDisposable {
     protected _lightFinisherAttack: Attack = new Attack();
     protected _heavy1Attack: Attack = new Attack();
     protected _heavyLauncherAttack: Attack = new Attack();
+    protected _getupAttack: Attack = new Attack();
     protected _jumpKickAttack: Attack = new Attack();
     protected _jumpDiveKickAttack: Attack = new Attack();
     protected _shootGunAttack: Attack = new Attack();
@@ -220,23 +238,30 @@ export class Player implements IDisposable {
 
     /* Observables */
     public onHealthChanged: Observable<number>  = new Observable<number>();
+    /* Notified with the stocks left each time the player loses one. */
+    public onStockLost: Observable<number> = new Observable<number>();
 
     /* constructor */
-    constructor(game: Game, scene: Scene, playerIndex: number, deviceSource: DeviceSource<any>, enabled: boolean = false, useTouchscreen: boolean = false) {
+    /* PALETTE picks the sprite sheet; by default players 1 and 2 use different palettes. */
+    constructor(game: Game, scene: Scene, playerIndex: number, deviceSource: DeviceSource<any>, enabled: boolean = false, useTouchscreen: boolean = false, palette: number = playerIndex) {
         console.log("Adding player - " + playerIndex);
         this._game = game;
         this._scene = scene;
         this._playerIndex = playerIndex;
+        this._palette = palette;
         this._deviceSource = deviceSource;
         this._useTouchscreen = useTouchscreen;
         this.setEnabled(enabled);
         this._init().then(() => {
-            this._scene.onBeforeRenderObservable.add(() => {
+            if (this._disposed) {
+                return;
+            }
+            this._renderObservers.push(this._scene.onBeforeRenderObservable.add(() => {
                 if (this._currentAnimation){
                     this._currentAnimation.update();
                 }
                 this._onBeforeRender();
-            });
+            }));
         });
     }
 
@@ -1335,6 +1360,42 @@ export class Player implements IDisposable {
             this._dieTimerCurrent += this._deltaTime;
         };
 
+        /* Getup attack: played on getting up after losing a stock. It deals no damage, knocks back an opponent even
+           while they cannot be hit, and leaves them at least GETUP_MIN_SEPARATION away. The player cannot be hit during it.
+           The animation reuses the launcher's frames until the getup has its own. */
+        this._getupAttack.player = this;
+        this._getupAttack.spritePlayer = this._spritePlayer;
+        this._getupAttack.from = 109;
+        this._getupAttack.to = 114;
+        this._getupAttack.speed = 80;
+        this._getupAttack.canCancelAfter = 114;
+        this._getupAttack.loop = false;
+        this._getupAttack.start = () => {
+            this._getupAttack.playersHit = [];
+            this._getupAttack.playAnimation();
+            this._canMove = false;
+            this._canTransition = false;
+            this._canBeHit = false;
+            this._canWallRun = false;
+            this._faceOpponent();
+            this._game.effects.getupBurst(this._transform.position, this._flipped, PALETTE_COLORS[this._palette] || PALETTE_COLORS[0]);
+        };
+        this._getupAttack.onAnimationEnd = () => {
+            this._changeAnimationState(this._idleAnimation);
+        };
+        this._getupAttack.doesMovement = false;
+        this._getupAttack.hitCastOffsets = [new Vector3(0, 0.2, 0), new Vector3(0, 0.5, 0)];
+        this._getupAttack.hitCastVectors = [new Vector3(2.4, 0, 0), new Vector3(1.8, 1.8, 0)];
+        this._getupAttack.hitstun = 0.5;
+        this._getupAttack.launchDirection = new Vector3(15, 6, 0);
+        this._getupAttack.damage = 0;
+        this._getupAttack.startupFrame = 109;
+        this._getupAttack.activeFrame = 111;
+        this._getupAttack.recoveryFrame = 114;
+        this._getupAttack.ignoresInvulnerability = true;
+        this._getupAttack.minSeparation = Player.GETUP_MIN_SEPARATION;
+        this._getupAttack.hitsOncePerUse = true;
+
 
         return Promise.resolve();
     }
@@ -1343,20 +1404,13 @@ export class Player implements IDisposable {
         this._spritePlayerTransform = new TransformNode(this.getName() + "_SpritePlayer", this._scene);
         this._spritePlayerTransform.setParent(this._transform);
         this._spritePlayerTransform.position.copyFrom(this._spritePlayerOffset);
-        switch(this._playerIndex) {
-            case 1:
-                this._spritePlayer = new Sprite("Player_1_CharacterSprite", Player.player2SpriteManager);
-                break;
-            case 0:
-            default:
-                this._spritePlayer = new Sprite("Player_0_CharacterSprite", Player.player1SpriteManager);
-                break;
-        }
+        const spriteManager = Player.paletteSpriteManagers[this._palette] || Player.paletteSpriteManagers[0];
+        this._spritePlayer = new Sprite("Player_" + this._playerIndex + "_CharacterSprite", spriteManager);
 
-        this._scene.onBeforeRenderObservable.add(() => {
+        this._renderObservers.push(this._scene.onBeforeRenderObservable.add(() => {
             this._spritePlayerTransform.computeWorldMatrix();
             this._spritePlayer.position.copyFrom(this._spritePlayerTransform.absolutePosition);
-        });
+        }));
     }
 
     /* Frame Update */
@@ -1505,6 +1559,12 @@ export class Player implements IDisposable {
                                 return;
                             }
                         });
+                        if (currentAttack.hitsOncePerUse) {
+                            if (!hurtPlayer || currentAttack.playersHit.indexOf(hurtPlayer) >= 0) {
+                                continue;
+                            }
+                            currentAttack.playersHit.push(hurtPlayer);
+                        }
                         let launchVectorActual: Vector3 = new Vector3(currentAttack.launchDirection.x, currentAttack.launchDirection.y, currentAttack.launchDirection.z);
                         launchVectorActual.rotateByQuaternionToRef(this._transform.rotationQuaternion, launchVectorActual);
                         this._game.reportHit(<HitEvent>{hitPlayer: this, hurtPlayer: hurtPlayer, attack: currentAttack, launchVector: launchVectorActual});
@@ -1605,6 +1665,9 @@ export class Player implements IDisposable {
         if (this._hitTimer > 0){
             this._hitTimer -= this._deltaTime;
         }
+        if (this._separateFrom && this._hitTimer <= 0){
+            this._enforceSeparation();
+        }
         if (this._jumpSpeedCurrent > 0){
             this._jumpSpeedCurrent -= this._deltaTime * this._jumpSpeedSlowdownRate;
         }
@@ -1613,7 +1676,9 @@ export class Player implements IDisposable {
     private _doStateTransition(): void {
         if (this._dead){
             if (this._dieTimerCurrent >= this._dieTimer){
-                this.reset();
+                if (this._stocks > 0){
+                    this._getUp();
+                }
                 return;
             }
             this._changeAnimationState(this._dieAnimation);
@@ -1728,11 +1793,73 @@ export class Player implements IDisposable {
     }
 
     public applyHit(hit: HitEvent): void {
-        if (this._canBeHit){
+        if (this._dead){
+            return;
+        }
+        if (this._canBeHit || hit.attack.ignoresInvulnerability){
             this._hitTimer = hit.attack.hitstun;
             this._knockbackDirection.copyFrom(hit.launchVector);
+            if (hit.attack.minSeparation > 0){
+                this._separateFrom = hit.hitPlayer;
+                this._separation = hit.attack.minSeparation;
+            }
             this._takeDamage(hit.attack.damage);
         }
+    }
+
+    /* Moves the player to SEPARATION away from the attacker on the side it was knocked to, or on the other side when
+       a wall is in the way, unless knockback already carried it that far. */
+    private _enforceSeparation(): void {
+        const attacker = this._separateFrom;
+        this._separateFrom = null;
+        const position = this._transform.position;
+        const attackerX = attacker.getTransform().position.x;
+        if (Math.abs(position.x - attackerX) >= this._separation){
+            return;
+        }
+        const minX = this._game.playerMinPosition.x + this._wallRaycastOffset.x;
+        const maxX = this._game.playerMaxPosition.x - this._wallRaycastOffset.x;
+        const away = position.x >= attackerX ? 1 : -1;
+        let x = attackerX + away * this._separation;
+        if (x < minX || x > maxX){
+            x = attackerX - away * this._separation;
+            if (x < minX || x > maxX){
+                x = away > 0 ? maxX : minX;
+            }
+        }
+        position.x = x;
+        this._knockbackDirection.setAll(0);
+        this._velocity.x = 0;
+    }
+
+    /* Ends the death timer with a stock left: back to full health where the player fell, into the getup attack. */
+    private _getUp(): void {
+        this._dead = false;
+        this._hitTimer = 0;
+        this._knockbackDirection.setAll(0);
+        this._setHealth(this._maxHealth);
+        this._changeAnimationState(this._getupAttack, true);
+    }
+
+    private _faceOpponent(): void {
+        const opponent = this._game.players.find((player) => player !== this);
+        if (opponent && (opponent.getTransform().position.x < this._transform.position.x) !== this._flipped){
+            this._flip();
+        }
+    }
+
+    /* Takes the player's remaining health, as a lethal hit would. */
+    public knockOut(): void {
+        if (!this._dead){
+            this._takeDamage(this._health);
+        }
+    }
+
+    /* Places the player at X on the stage, at rest; used by tools/smoke-test.js. */
+    public placeAt(x: number): void {
+        this._transform.position.x = x;
+        this._velocity.setAll(0);
+        this._knockbackDirection.setAll(0);
     }
 
     private _setHealth(health: number){
@@ -1747,16 +1874,29 @@ export class Player implements IDisposable {
         }
     }
 
+    /* Loses a stock and plays the death animation. */
     public die(){
+        if (this._dead){
+            return;
+        }
         console.log(this.getName() + " died.");
         this._changeAnimationState(this._dieAnimation);
         this._dead = true;
+        this._stocks = Math.max(0, this._stocks - 1);
+        this.onStockLost.notifyObservers(this._stocks);
     }
 
+    /* Removes the player from the scene, including its per-frame updates. */
     public dispose(){
+        this._disposed = true;
+        this._renderObservers.forEach((observer) => this._scene.onBeforeRenderObservable.remove(observer));
+        this._renderObservers = [];
         this._hurtboxes.forEach((hurtbox) => { hurtbox.dispose(); });
         this._hitboxes.forEach((hitbox) => { hitbox.dispose(); });
         this._spritePlayer.dispose();
+        this._transform.dispose();
+        this.onHealthChanged.clear();
+        this.onStockLost.clear();
     }
 
 
@@ -1778,8 +1918,25 @@ export class Player implements IDisposable {
         return this._transform;
     }
 
+    public getPalette(): number {
+        return this._palette;
+    }
+
     public getIndex(): number {
         return this._playerIndex;
+    }
+
+    /* The inputs menus read: vertical movement (up is positive) and a confirm press (light attack or jump). */
+    public getMenuInput(): { y: number, confirm: boolean } {
+        return { y: this._moveInput.y, confirm: !!(this._lightAttackInput || this._jumpInput) };
+    }
+
+    public getStocks(): number {
+        return this._stocks;
+    }
+
+    public isDead(): boolean {
+        return this._dead;
     }
 
     public getHealth(): number {
