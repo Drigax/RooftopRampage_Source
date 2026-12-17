@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /*
  * Smoke test for a production build: serves BUILD_DIR, loads the game in headless Chromium and plays
- * the title -> menu -> one-player match flow with keyboard and mouse input.
+ * the title -> menu -> one-player match flow with keyboard and mouse input, then checks that a mouse click and
+ * an emulated gamepad (connected after load, and present from page load) each leave the title screen.
  *
  * Usage: node tools/smoke-test.js [BUILD_DIR=dist] [SHOT_DIR=smoke-shots]
  *   npm run build && npm run smoke
@@ -48,6 +49,29 @@ async function frameDifference(page, a, b) {
 
 const slug = (text) => text.replace(/\s+/g, "-");
 
+/* Init script that replaces navigator.getGamepads with one standard pad. Pressing a button on a pad that is not yet
+   visible makes it visible and fires gamepadconnected, as browsers do on a pad's first press. */
+function emulateGamepad(presentAtLoad) {
+    return `(() => {
+        const pad = { id: "Xbox 360 Controller (XInput STANDARD GAMEPAD)", index: 0, connected: true, mapping: "standard", timestamp: 0,
+            buttons: Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 })), axes: [0, 0, 0, 0] };
+        let visible = ${presentAtLoad};
+        navigator.getGamepads = () => [visible ? pad : null, null, null, null];
+        window.__smokePad = {
+            press(button, down) {
+                pad.buttons[button] = { pressed: down, touched: down, value: down ? 1 : 0 };
+                pad.timestamp++;
+                if (!visible) {
+                    visible = true;
+                    const event = new Event("gamepadconnected");
+                    event.gamepad = pad;
+                    window.dispatchEvent(event);
+                }
+            }
+        };
+    })();`;
+}
+
 (async () => {
     if (!fs.existsSync(path.join(buildDir, "index.html"))) {
         console.error(`no index.html in ${buildDir}: run npm run build first`);
@@ -93,7 +117,12 @@ const slug = (text) => text.replace(/\s+/g, "-");
             if (diff < threshold) fail(`${step}: canvas did not change within ${TRANSITION_TIMEOUT_MS} ms (difference ${diff.toFixed(2)})`);
             return after;
         };
-        return { page, canvas, shot, expectChange, waitForChange, fail };
+        const expectNoChange = async (step, before, after) => {
+            const diff = await frameDifference(page, before, after);
+            console.log(`${scenario}, ${step}: frame difference ${diff.toFixed(2)}`);
+            if (diff >= SCREEN_CHANGE_THRESHOLD) fail(`${step}: screen changed before any input (difference ${diff.toFixed(2)})`);
+        };
+        return { page, canvas, shot, expectChange, waitForChange, expectNoChange, fail };
     };
 
     /* Keyboard: title -> menu -> one-player match -> fighting. */
@@ -130,6 +159,30 @@ const slug = (text) => text.replace(/\s+/g, "-");
         }
         const fought = await shot(name("4-fought"));
         await expectChange("keyboard play", match, fought, GAMEPLAY_CHANGE_THRESHOLD);
+        await page.close();
+    }
+
+    /* Mouse: a click on the title screen leaves it. */
+    {
+        const { page, canvas, shot, waitForChange } = await openGame("mouse");
+        const title = await shot("mouse-1-title");
+        const box = await canvas.boundingBox();
+        await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.5);
+        await waitForChange("click on title", title, "mouse-2-menu");
+        await page.close();
+    }
+
+    /* Gamepads: an emulated standard pad, connected after load or present from page load, leaves the title on button A. */
+    for (const presentAtLoad of [false, true]) {
+        const scenario = presentAtLoad ? "gamepad present at load" : "gamepad connected after load";
+        const { page, shot, waitForChange, expectNoChange } = await openGame(scenario, emulateGamepad(presentAtLoad));
+        const title = await shot(`${slug(scenario)}-1-title`);
+        await page.waitForTimeout(1000);
+        await expectNoChange("title held without input", title, await shot(`${slug(scenario)}-2-held`));
+        await page.evaluate(() => window.__smokePad.press(0, true));
+        await page.waitForTimeout(300);
+        await page.evaluate(() => window.__smokePad.press(0, false));
+        await waitForChange("button A on title", title, `${slug(scenario)}-3-menu`);
         await page.close();
     }
 

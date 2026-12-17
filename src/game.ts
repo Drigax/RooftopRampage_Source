@@ -3,7 +3,7 @@ import { FreeCamera, TargetCamera } from "@babylonjs/core/Cameras"
 import { SpriteManager } from "@babylonjs/core/Sprites"
 import { Texture } from "@babylonjs/core/Materials/Textures"
 import { SceneLoader } from "@babylonjs/core/Loading"
-import { DeviceSourceManager, DeviceType } from "@babylonjs/core/DeviceInput";
+import { DeviceSource, DeviceSourceManager, DeviceType } from "@babylonjs/core/DeviceInput";
 import { InputManager } from "@babylonjs/core/Inputs/scene.inputManager"
 import { AbstractMesh } from "@babylonjs/core/Meshes/abstractMesh";
 import { Engine } from "@babylonjs/core/Engines/engine";
@@ -32,6 +32,11 @@ export class Game {
 
     /* game state related variables */
     inMenu: boolean;
+    /* True while "Press ANY BUTTON to start" waits for a key, click, tap or gamepad button. */
+    _onTitleScreen = false;
+    /* Devices that register before the assets finish loading; players are created from them once the sprites exist. */
+    _assetsLoaded = false;
+    _pendingDevices: DeviceSource<any>[] = [];
 
     /* camera related variables */
     mainCamera: TargetCamera;
@@ -100,39 +105,25 @@ export class Game {
         this.gameUI = new GameUI(this);
 
         this.deviceSourceManager.onDeviceConnectedObservable.add((device) => {
-            if (device.deviceType != DeviceType.Mouse ) {
-                if (device.deviceType == DeviceType.Touch ){
-                    if (!this._touchDeviceConnected){
-                        this.gameUI.createTouchJoystick();
-                        this._touchDeviceConnected = true;
-                    } else{
-                        return;
-                    }
-                } else {
-                    if (this._touchDeviceConnected){
-                        let touchDeviceIndex = this.devices.findIndex((device) => {
-                            return device.deviceType == DeviceType.Touch;
-                        });
-                        if (touchDeviceIndex > -1){
-                            this.devices[touchDeviceIndex] = device;
-                            this.players[touchDeviceIndex].deviceSource = this.deviceSourceManager.getDeviceSource(device.deviceType, device.deviceSlot);
-                        }
-                        this.gameUI.removeTouchJoystick();
-                        this.onDeviceConnected();
-                        return;
-                    }
+            (device as DeviceSource<any>).onInputChangedObservable.add((event) => {
+                if (event.type === "keydown" || event.type === "pointerdown") {
+                    this.onTitleScreenPress(device);
                 }
-                this.devices.push(device);
-                if (this.players.length < this._maxPlayers) {
-                    this.players.push(new Player(this, this.gameScene, this.players.length, this.deviceSourceManager.getDeviceSource(device.deviceType, device.deviceSlot), false, device.deviceType == DeviceType.Touch));
-                    this.onDeviceConnected();
-                }
+            });
+            if (this._assetsLoaded) {
+                this.addPlayerDevice(device);
+            } else {
+                this._pendingDevices.push(device);
             }
         });
 
         console.log("Game created!");
 
         /* show the loading screen so the user knows we're doing something */
+
+        this.gameScene.onBeforeRenderObservable.add(() => {
+            this.pollTitleScreenGamepads();
+        });
 
         this.gameScene.onBeforeRenderObservable.add(() => {
             let keyboardDevice = this.deviceSourceManager.getDeviceSource(DeviceType.Keyboard);
@@ -183,8 +174,11 @@ export class Game {
         /* once we're done loading in all our dependencies, initialize the game then hide the loading UI */
         Promise.all(promises).then(() => {
             this.inMenu = true;
+            this._onTitleScreen = true;
+            this._assetsLoaded = true;
             this.gameUI.showStartMenu();
-            this.gameUI.updatePlayerDevices(this.inMenu);
+            this._pendingDevices.splice(0).forEach((device) => this.addPlayerDevice(device));
+            this.gameUI.updatePlayerDevices(false);
 
             let enterFullscreen = function(event) {
                 engine.enterFullscreen(false);
@@ -209,8 +203,72 @@ export class Game {
         });
     }
 
+    /* Creates a player for each new input device, up to two; the mouse only drives the menus. */
+    private addPlayerDevice(device: DeviceSource<any>): void {
+        if (device.deviceType == DeviceType.Mouse) {
+            return;
+        }
+        if (device.deviceType == DeviceType.Touch ){
+            if (!this._touchDeviceConnected){
+                this.gameUI.createTouchJoystick();
+                this._touchDeviceConnected = true;
+            } else{
+                return;
+            }
+        } else {
+            if (this._touchDeviceConnected){
+                let touchDeviceIndex = this.devices.findIndex((device) => {
+                    return device.deviceType == DeviceType.Touch;
+                });
+                if (touchDeviceIndex > -1){
+                    this.devices[touchDeviceIndex] = device;
+                    this.players[touchDeviceIndex].deviceSource = this.deviceSourceManager.getDeviceSource(device.deviceType, device.deviceSlot);
+                }
+                this.gameUI.removeTouchJoystick();
+                this.onDeviceConnected();
+                return;
+            }
+        }
+        this.devices.push(device);
+        if (this.players.length < this._maxPlayers) {
+            this.players.push(new Player(this, this.gameScene, this.players.length, this.deviceSourceManager.getDeviceSource(device.deviceType, device.deviceSlot), false, device.deviceType == DeviceType.Touch));
+            this.onDeviceConnected();
+        }
+    }
+
     private onDeviceConnected() : void {
+        this.gameUI.updatePlayerDevices(this.inMenu && !this._onTitleScreen);
+    }
+
+    /* Leaves the title screen on a key press, mouse click, tap or gamepad button.
+       A click before any player exists makes the keyboard player 1, since the mouse cannot fight. */
+    private onTitleScreenPress(device: DeviceSource<any>): void {
+        if (!this._onTitleScreen) {
+            return;
+        }
+        if (device.deviceType == DeviceType.Mouse && this.players.length == 0) {
+            registerKeyboard();
+        }
+        this._onTitleScreen = false;
         this.gameUI.updatePlayerDevices(this.inMenu);
+    }
+
+    /* Gamepads report no input events, so their buttons are polled while the title screen waits. */
+    private pollTitleScreenGamepads(): void {
+        if (!this._onTitleScreen) {
+            return;
+        }
+        for (const device of this.devices) {
+            if (GAMEPAD_TYPES.indexOf(device.deviceType) < 0) {
+                continue;
+            }
+            for (let button = 0; button < GAMEPAD_BUTTONS_POLLED; button++) {
+                if (device.getInput(button) > 0.5) {
+                    this.onTitleScreenPress(device);
+                    return;
+                }
+            }
+        }
     }
 
     private resizeCanvas(canvas) : void {
@@ -385,6 +443,19 @@ export class Game {
     public getSpawnPosition(playerIndex: number){
         return this._spawnPositions[playerIndex % this._spawnPositions.length];
     }
+}
+
+/* Gamepad device types, and how many of a gamepad's first inputs (its buttons) count as a press on the title screen. */
+const GAMEPAD_TYPES = [DeviceType.Generic, DeviceType.DualShock, DeviceType.Xbox, DeviceType.Switch, DeviceType.DualSense];
+const GAMEPAD_BUTTONS_POLLED = 16;
+
+/* Babylon registers the keyboard on its first key event, so a key event with no key code registers it without pressing a game key. */
+function registerKeyboard(): void {
+    ["keydown", "keyup"].forEach((type) => {
+        const event = new KeyboardEvent(type);
+        Object.defineProperty(event, "keyCode", { value: 0 });
+        canvas.dispatchEvent(event);
+    });
 }
 
 const canvas = document.getElementById("renderCanvas");
