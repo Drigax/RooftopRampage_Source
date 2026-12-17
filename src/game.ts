@@ -13,7 +13,7 @@ import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
 import { Scene } from "@babylonjs/core/scene";
 import "@babylonjs/loaders/glTF"
 //import "@babylonjs/inspector" // uncomment to enable inspector.
-import { Player, HitEvent, PlayerInput } from "./player";
+import { Player, HitEvent, PlayerInput, InputButton } from "./player";
 import { SimWriter, SimReader, hashBytes } from "./simState";
 import { CpuPlayer } from "./cpuPlayer";
 import { GameUI } from "./ui";
@@ -25,6 +25,48 @@ import { LevelSelectMenu } from "./levelSelect";
 import { Character } from "./session";
 import { CubeTexture } from "@babylonjs/core/Materials/Textures/cubeTexture";
 import { createAudioEngine, loadSound } from "./audio";
+
+/* Where a session is. The simulation moves it on; the view shows the matching screen. */
+export enum SessionPhase {
+    None,
+    CharacterSelect,
+    LevelSelect,
+    Battle,
+    PostGame,
+    Ended
+}
+
+/* A player's menu reading of an input frame: stick axes in [-1, 1] and whether a select button (light attack or jump) is down. */
+interface MenuInput {
+    x: number;
+    y: number;
+    confirm: boolean;
+}
+
+function menuInputOf(input: PlayerInput | undefined): MenuInput {
+    if (!input){
+        return { x: 0, y: 0, confirm: false };
+    }
+    return { x: input.x / 127, y: input.y / 127, confirm: (input.buttons & (InputButton.Light | InputButton.Jump)) !== 0 };
+}
+
+/* Everything needed to replay a session: its start (human players, seed), each tick's input frames (null for a CPU
+   player), and the state hash after each tick as recorded. */
+export interface SessionRecording {
+    /* RECORDING_VERSION when recorded; it changes when the input frame or session start changes meaning. */
+    version: number;
+    humanCount: number;
+    seed: number;
+    frames: (PlayerInput | null)[][];
+    hashes: number[];
+}
+
+export const RECORDING_VERSION = 1;
+
+/* A random seed for a local session. */
+function newSessionSeed(): number {
+    return Math.floor(Math.random() * 0x100000000) | 0;
+}
 
 export class Game {
     canvas: HTMLCanvasElement;
@@ -45,21 +87,42 @@ export class Game {
     /* Game end: a player losing their last stock starts GAME_END_DELAY (seconds; 0 is idle), after which the post-game menu opens. */
     static readonly GAME_END_DELAY = 1.5;
     _gameEndTimer = 0;
+    /* The game's result, part of the simulation: NO_RESULT while it is being played, DRAW, or the winner's index. */
+    static readonly NO_RESULT = -2;
+    static readonly DRAW = -1;
+    result = Game.NO_RESULT;
+    /* Where the session is, part of the simulation, and a count of phase entries so the view can tell a re-entered
+       phase from the one it shows. */
+    phase = SessionPhase.None;
+    phaseSerial = 0;
+    /* The phase and serial the screens show; the view catches up to the simulation once a frame. */
+    _presentedPhase = SessionPhase.None;
+    _presentedSerial = -1;
+    /* Which music is playing, so a phase change restarts music only when it changes. */
+    _music: "main" | "battle" | null = null;
+    /* Each player's state as created for this session; every game starts from it. */
+    _freshPlayerStates: Uint8Array[] = [];
+    /* While set, each session started records its input frames and the state hash after every tick. */
+    recordSessions = false;
+    /* The recording of the session in progress, when recordSessions was set as it started. */
+    recording: SessionRecording | null = null;
+    /* A menu option clicked since the last tick, sent in that player's next input frame. */
+    _pendingPointer: { player: number, option: number } | null = null;
     /* Real time not yet simulated, in seconds; the simulation runs in fixed Player.TICK steps. */
     _accumulator = 0;
     /* At most this many ticks run per rendered frame, so a stall does not make the game race to catch up. */
     static readonly MAX_TICKS_PER_FRAME = 8;
     /* While set, the render loop runs no simulation ticks; a test or the netcode steps them. */
     simPaused = false;
-    /* Simulation ticks since the current game started. */
+    /* Simulation ticks since the session started. */
     simTick = 0;
-    /* State of the simulation's random number generator (mulberry32); the CPU player draws from it. */
+    /* State of the simulation's random number generator (mulberry32), seeded when the session starts; the first level
+       picker and the CPU player draw from it. */
     rngState = 1;
-    /* The session menu on screen, otherwise null: character select, then level select, then the game; the
-       post-game menu after it. */
+    /* The open session menu, part of the simulation: character select, level select or post-game, otherwise null. */
     menu: CharacterSelectMenu | LevelSelectMenu | PostGameMenu | null = null;
-    /* Each player's menu input on the previous frame, so menus react to presses rather than held inputs. */
-    _previousMenuInputs: { x: number, y: number, confirm: boolean }[] = [];
+    /* Each player's menu input on the previous tick, so menus react to presses rather than held inputs. */
+    _previousMenuInputs: MenuInput[] = [];
     effects: Effects;
     /* True while "Press ANY BUTTON to start" waits for a key, click, tap or gamepad button. */
     _onTitleScreen = false;
@@ -157,9 +220,7 @@ export class Game {
                 this._accumulator -= Player.TICK;
                 this.stepSimulation();
             }
-            if (this.menu && this._gameEndTimer <= 0) {
-                this.updateMenu(elapsed);
-            }
+            this.syncView(elapsed);
         });
 
         this.gameScene.onBeforeRenderObservable.add(() => {
@@ -344,6 +405,7 @@ export class Game {
                 this._mainMenuMusic = mainMenuMusic;
                 this._battleMusic = battleMusic;
                 if (this.inMenu !== false) {
+                    this._music = "main";
                     this._mainMenuMusic?.play();
                 }
             });
@@ -410,67 +472,306 @@ export class Game {
         return Promise.resolve();
     }
 
-    /* Starts a game for the session in progress: fresh players with full stocks, scores carried over. */
-    private restart(): void {
-        console.log("Restarting game!");
-        this._gameEndTimer = 0;
+    /* Starts a session at character select, with players on the first HUMAN_COUNT connected devices and CPU players
+       after them. SEED starts the simulation's random numbers; netplay peers start from the same seed. */
+    public beginSession(humanCount: number, seed: number): void {
+        this._currentMaxPlayers = humanCount;
+        this.rngState = seed | 0;
         this.simTick = 0;
-        /* Each game of a session gets its own seed, the same on every machine. */
-        this.rngState = 1 + (this.session ? this.session.gamesPlayed : 0);
-        this.menu = null;
-        this.players.forEach((player) => {
-            player.dispose();
-        });
+        this.phaseSerial = 0;
+        this._presentedSerial = -1;
+        this._gameEndTimer = 0;
+        this.result = Game.NO_RESULT;
+        this.session = new Session(this._maxPlayers, this._maxPlayers - humanCount, () => this.random());
+        this.players.forEach((player) => player.dispose());
         this.players = [];
-
-        for (let i = 0; i < this.devices.length && i < this._currentMaxPlayers; ++i){
-            const device = this.devices[i];
-            let player = new Player(this, this.gameScene, i, this.deviceSourceManager.getDeviceSource(device.deviceType, device.deviceSlot), true, device.deviceType == DeviceType.Touch, this.session.players[i].palette);
-
+        for (let i = 0; i < this._maxPlayers; ++i){
+            const device = i < humanCount ? this.devices[i] : undefined;
+            const palette = this.session.players[i].palette;
+            /* A human slot without a local device still gets a Player: its input frames come from a replay or a peer. */
+            const player = this.session.players[i].isCpu
+                ? new CpuPlayer(this, this.gameScene, i, null, true, palette)
+                : new Player(this, this.gameScene, i, device ? this.deviceSourceManager.getDeviceSource(device.deviceType, device.deviceSlot) : null, true, device?.deviceType == DeviceType.Touch, palette);
+            player.setVisible(false);
             this.players.push(player);
-
         }
-        for (let i = this.players.length; i < this._maxPlayers; ++i){
-            let cpuPlayer = new CpuPlayer(this, this.gameScene, i, null, true, this.session.players[i].palette);
-            this.players.push(cpuPlayer);
-        }
-
+        this._freshPlayerStates = this.players.map((player) => {
+            const w = new SimWriter();
+            player.writeState(w);
+            return w.bytes();
+        });
         this.players.forEach((player) => {
             const index = player.getIndex();
-            this.gameUI.setPlayerStocks(index, Player.STOCKS_PER_GAME);
-            this.gameUI.setPlayerScore(index, this.session.players[index].score);
-            player.onStockLost.add((stocks) => {
-                this.gameUI.setPlayerStocks(index, stocks);
-                if (stocks === 0 && this._gameEndTimer <= 0 && !this.menu){
-                    this._gameEndTimer = Game.GAME_END_DELAY;
-                }
-            });
-            player.onHealthChanged.add((health) => {
-                this.gameUI.setPlayerHealthPercent(player.getIndex(), player.getHealth()/player.getMaxHealth())
-            });
+            player.onStockLost.add((stocks) => this.gameUI.setPlayerStocks(index, stocks));
+            player.onHealthChanged.add(() => this.gameUI.setPlayerHealthPercent(index, player.getHealth() / player.getMaxHealth()));
+        });
+        /* Select counts as held at the start, so the press that chose the session does not select a character; this
+           keeps the session's start independent of the local devices. */
+        this._previousMenuInputs = this.players.map(() => ({ x: 0, y: 0, confirm: true }));
+        this.recording = this.recordSessions ? { version: RECORDING_VERSION, humanCount, seed: seed | 0, frames: [], hashes: [] } : null;
+        this._pendingHits = [];
+        this.inMenu = false;
+        this.enterPhase(SessionPhase.CharacterSelect);
+    }
+
+    /* Moves the session to PHASE and opens its menu; CPU players choose at once. Part of the simulation. */
+    private enterPhase(phase: SessionPhase): void {
+        const session = this.session;
+        this.phase = phase;
+        this.phaseSerial++;
+        this.menu = null;
+        if (phase === SessionPhase.CharacterSelect){
+            this.menu = new CharacterSelectMenu(session.players.map((p) => p.character), session.players.map((p) => p.palette));
+        } else if (phase === SessionPhase.LevelSelect){
+            this.menu = new LevelSelectMenu(session.players.length, session.levelPicker, session.level);
+        } else if (phase === SessionPhase.PostGame){
+            this.menu = new PostGameMenu(session.players.length);
+        } else if (phase === SessionPhase.Battle){
+            this.startGame();
+        }
+        const menu = this.menu;
+        menu?.choosers.forEach((index) => {
+            if (this.isCpu(index)){
+                menu.select(index);
+            }
         });
     }
 
-    /* One simulation tick: hits reported last tick resolve before any player moves, so neither player has port
-       priority; then every player steps, then the game end timer. */
-    public stepSimulation(inputs?: PlayerInput[]): void {
-        this._resolveHitEvents();
-        this.players.forEach((player, i) => player.step(inputs ? inputs[i] : undefined));
+    /* Puts every player back to its state at the session's start, on its spawn point. */
+    private startGame(): void {
+        this.players.forEach((player, i) => {
+            player.readState(new SimReader(this._freshPlayerStates[i]));
+            player.reset();
+        });
+        this._gameEndTimer = 0;
+        this.result = Game.NO_RESULT;
+        this._pendingHits = [];
+    }
+
+    /* This tick's input frame from each local device; CPU players have none. The mouse's clicks go to its player. */
+    public sampleInputs(): (PlayerInput | undefined)[] {
+        const inputs = this.players.map((player, i) => this.isCpu(i) ? undefined : player.sampleInput());
+        const pointer = this._pendingPointer;
+        this._pendingPointer = null;
+        if (pointer && inputs[pointer.player]){
+            inputs[pointer.player].pointer = pointer.option + 1;
+        }
+        return inputs;
+    }
+
+    /* One simulation tick of the session. INPUTS holds each player's input frame (undefined for a CPU player); without
+       it the local devices are read. Outside a session the menu players only animate. */
+    public stepSimulation(inputs?: (PlayerInput | undefined)[]): void {
+        if (!this.session){
+            this.players.forEach((player) => player.step());
+            return;
+        }
+        const frame = inputs || this.sampleInputs();
+        if (this.phase === SessionPhase.Battle){
+            this.battleTick(frame);
+        } else if (this.phase === SessionPhase.PostGame){
+            this.players.forEach((player, i) => player.step(frame[i]));
+            this.menuTick(frame);
+        } else if (this.menu){
+            this.menuTick(frame);
+        }
+        this._previousMenuInputs = frame.map(menuInputOf);
         this.simTick++;
+        if (this.recording){
+            this.recording.frames.push(frame.map((input) => input ? { x: input.x, y: input.y, buttons: input.buttons, pointer: input.pointer || 0 } : null));
+            this.recording.hashes.push(this.hash());
+        }
+    }
+
+    /* Plays RECORDING from its start with the real-time loop paused, returning the state hash after each tick. */
+    public replay(recording: SessionRecording): number[] {
+        if (recording.version !== RECORDING_VERSION){
+            throw new Error("Recording version " + recording.version + " does not match this build's " + RECORDING_VERSION);
+        }
+        this.simPaused = true;
+        const recordSessions = this.recordSessions;
+        this.recordSessions = false;
+        this.beginSession(recording.humanCount, recording.seed);
+        this.recordSessions = recordSessions;
+        return recording.frames.map((frame) => {
+            this.stepSimulation(frame.map((input) => input || undefined));
+            return this.hash();
+        });
+    }
+
+    /* A game tick: hits reported last tick resolve before any player moves, so neither player has port priority; then
+       every player steps. A player out of stocks starts the game end timer; when it runs out, the one player with
+       stocks left wins (otherwise a draw), the session records it, and the post-game menu opens. */
+    private battleTick(frame: (PlayerInput | undefined)[]): void {
+        this._resolveHitEvents();
+        this.players.forEach((player, i) => player.step(frame[i]));
         if (this._gameEndTimer > 0){
             this._gameEndTimer -= Player.TICK;
             if (this._gameEndTimer <= 0){
-                this.endGame();
+                this._gameEndTimer = 0;
+                const standing = this.players.filter((player) => player.getStocks() > 0);
+                this.result = standing.length === 1 ? standing[0].getIndex() : Game.DRAW;
+                this.session.recordGameResult(this.result === Game.DRAW ? null : this.result);
+                this.players.forEach((player) => player.setEnabled(false));
+                this.enterPhase(SessionPhase.PostGame);
+            }
+        } else if (this.players.some((player) => player.getStocks() === 0)){
+            this._gameEndTimer = Game.GAME_END_DELAY;
+        }
+    }
+
+    /* A menu tick for each human player. Character select: left and right move, up and down change palette. Level
+       select: left and right move. Post-game: up and down move. A light attack or jump press, or a click, selects.
+       Then the countdown runs, and a decided menu moves the session on. */
+    private menuTick(frame: (PlayerInput | undefined)[]): void {
+        const menu = this.menu;
+        frame.forEach((frameInput, index) => {
+            if (!frameInput || this.isCpu(index) || index >= menu.choices.length){
+                return;
+            }
+            const input = menuInputOf(frameInput);
+            const previous = this._previousMenuInputs[index] || input;
+            const pressed = (axis: "x" | "y") => Math.abs(input[axis]) >= 0.5 && Math.abs(previous[axis]) < 0.5 ? Math.sign(input[axis]) : 0;
+            if (menu instanceof PostGameMenu){
+                if (pressed("y")) menu.move(index, -pressed("y"));
+            } else {
+                if (pressed("x")) menu.move(index, pressed("x"));
+                if (menu instanceof CharacterSelectMenu && pressed("y")) menu.cyclePalette(index, pressed("y"));
+            }
+            if (input.confirm && !previous.confirm){
+                menu.select(index);
+            }
+            if (frameInput.pointer){
+                menu.select(index, frameInput.pointer - 1);
+            }
+        });
+        menu.tick(Player.TICK);
+        const session = this.session;
+        if (menu instanceof CharacterSelectMenu){
+            if (menu.allChosen()){
+                menu.choices.forEach((choice, index) => {
+                    session.players[index].character = choice.selected as Character;
+                    session.players[index].palette = menu.palettes[index];
+                });
+                this.enterPhase(SessionPhase.LevelSelect);
+            }
+        } else if (menu instanceof LevelSelectMenu){
+            const level = menu.outcome();
+            if (level !== null){
+                session.level = level;
+                this.enterPhase(SessionPhase.Battle);
+            }
+        } else {
+            const outcome = menu.outcome();
+            if (outcome === PostGameOption.Rematch){
+                this.enterPhase(SessionPhase.Battle);
+            } else if (outcome === PostGameOption.CharacterSelect){
+                this.enterPhase(SessionPhase.CharacterSelect);
+            } else if (outcome === PostGameOption.Exit){
+                this.enterPhase(SessionPhase.Ended);
             }
         }
     }
 
-    /* The simulation state of the game in progress: tick, random state, game end timer, pending hits and players. */
+    /* Brings the screens, music and sprites in line with the simulation, once a frame; nothing here feeds back into
+       it. A rollback can move the session back a phase, and the next sync shows that phase again. Netplay presents an
+       ended session only from a confirmed tick, since ending tears the session down. */
+    private syncView(elapsed: number): void {
+        if (!this.session){
+            return;
+        }
+        if (this._presentedPhase !== this.phase || this._presentedSerial !== this.phaseSerial){
+            this._presentedPhase = this.phase;
+            this._presentedSerial = this.phaseSerial;
+            this.presentPhase();
+            if (!this.session){
+                return;
+            }
+        }
+        const inGame = this.phase === SessionPhase.Battle || this.phase === SessionPhase.PostGame;
+        this.players.forEach((player, i) => {
+            player.setPalette(this.session.players[i].palette);
+            player.setVisible(inGame);
+        });
+        const menu = this.menu;
+        if (menu instanceof CharacterSelectMenu){
+            this.gameUI.characterSelectScreen.update(menu, elapsed, menu.choices.map((_, i) => this.isCpu(i)));
+        } else if (menu instanceof LevelSelectMenu){
+            this.gameUI.levelSelectScreen.update(menu, elapsed);
+        } else if (menu instanceof PostGameMenu){
+            this.gameUI.postGameScreen.update(menu, elapsed);
+        }
+    }
+
+    /* Shows the screen and music for the phase the simulation entered. */
+    private presentPhase(): void {
+        const menu = this.menu;
+        switch (this.phase){
+            case SessionPhase.CharacterSelect:
+                this.playMusic("main");
+                this.gameUI.showCharacterSelect(menu as CharacterSelectMenu, menu.choices.map((_, i) => this.isCpu(i)));
+                break;
+            case SessionPhase.LevelSelect:
+                this.playMusic("main");
+                this.gameUI.showLevelSelect(menu as LevelSelectMenu, this.isCpu((menu as LevelSelectMenu).picker));
+                break;
+            case SessionPhase.Battle:
+                this.playMusic("battle");
+                this.gameUI.showBattleUi();
+                this.players.forEach((player) => {
+                    const index = player.getIndex();
+                    this.gameUI.setPlayerStocks(index, player.getStocks());
+                    this.gameUI.setPlayerScore(index, this.session.players[index].score);
+                    this.gameUI.setPlayerHealthPercent(index, player.getHealth() / player.getMaxHealth());
+                });
+                break;
+            case SessionPhase.PostGame:
+                this.players.forEach((player) => this.gameUI.setPlayerScore(player.getIndex(), this.session.players[player.getIndex()].score));
+                this.gameUI.showPostGame(this.result === Game.DRAW ? "DRAW" : "PLAYER " + (this.result + 1) + " WINS", this.session, menu as PostGameMenu);
+                break;
+            case SessionPhase.Ended:
+                this.endBattle();
+                break;
+        }
+    }
+
+    /* Plays the main menu or battle music, leaving it alone when it is already playing. */
+    private playMusic(music: "main" | "battle"): void {
+        if (this._music === music){
+            return;
+        }
+        this._music = music;
+        (music === "main" ? this._battleMusic : this._mainMenuMusic)?.stop();
+        (music === "main" ? this._mainMenuMusic : this._battleMusic)?.play();
+    }
+
+    /* The simulation state of the session in progress: tick, random state, game end timer, result, phase, session,
+       previous menu inputs, the open menu, pending hits and players. */
     public serialize(): Uint8Array {
         const w = new SimWriter();
         w.num(this.simTick);
         w.num(this.rngState);
         w.num(this._gameEndTimer);
+        w.num(this.result);
+        w.num(this.phase);
+        w.num(this.phaseSerial);
+        const session = this.session;
+        w.num(session.level);
+        w.num(session.levelPicker);
+        w.num(session.gamesPlayed);
+        session.players.forEach((p) => { w.num(p.character); w.num(p.palette); w.num(p.score); });
+        this.players.forEach((_, i) => {
+            const previous = this._previousMenuInputs[i] || { x: 0, y: 0, confirm: false };
+            w.num(previous.x); w.num(previous.y); w.bool(previous.confirm);
+        });
+        const menu = this.menu;
+        if (menu){
+            menu.choices.forEach((choice) => { w.num(choice.hovered); w.num(choice.selected === null ? -1 : choice.selected); });
+            w.num(menu.timeLeft);
+            if (menu instanceof CharacterSelectMenu){
+                menu.palettes.forEach((palette) => w.num(palette));
+            }
+        }
         w.num(this._pendingHits.length);
         this._pendingHits.forEach((hit) => {
             w.num(hit.hitPlayer.getIndex());
@@ -482,12 +783,39 @@ export class Game {
         return w.bytes();
     }
 
-    /* Restores a state from serialize, taken in this game with the same players. */
+    /* Restores a state from serialize, taken in this session. */
     public deserialize(bytes: Uint8Array): void {
         const r = new SimReader(bytes);
         this.simTick = r.num();
         this.rngState = r.num();
         this._gameEndTimer = r.num();
+        this.result = r.num();
+        const phase = r.num() as SessionPhase;
+        this.phaseSerial = r.num();
+        const session = this.session;
+        session.level = r.num();
+        session.levelPicker = r.num();
+        session.gamesPlayed = r.num();
+        session.players.forEach((p) => { p.character = r.num(); p.palette = r.num(); p.score = r.num(); });
+        this._previousMenuInputs = this.players.map(() => ({ x: r.num(), y: r.num(), confirm: r.bool() }));
+        /* The menu is rebuilt for the phase from the restored session, then its choices are restored. */
+        this.phase = phase;
+        this.menu = phase === SessionPhase.CharacterSelect ? new CharacterSelectMenu(session.players.map((p) => p.character), session.players.map((p) => p.palette))
+            : phase === SessionPhase.LevelSelect ? new LevelSelectMenu(session.players.length, session.levelPicker, session.level)
+            : phase === SessionPhase.PostGame ? new PostGameMenu(session.players.length)
+            : null;
+        const menu = this.menu;
+        if (menu){
+            menu.choices.forEach((choice) => {
+                choice.hovered = r.num();
+                const selected = r.num();
+                choice.selected = selected < 0 ? null : selected;
+            });
+            menu.timeLeft = r.num();
+            if (menu instanceof CharacterSelectMenu){
+                menu.palettes.forEach((_, i) => { menu.palettes[i] = r.num(); });
+            }
+        }
         const hits = r.num();
         this._pendingHits = [];
         for (let i = 0; i < hits; i++) {
@@ -522,75 +850,8 @@ export class Game {
         return !!this.session?.players[index]?.isCpu;
     }
 
-    /* Opens MENU: CPU players choose at once, and held buttons count as already pressed. */
-    private openMenu(menu: CharacterSelectMenu | LevelSelectMenu | PostGameMenu): void {
-        this.menu = menu;
-        menu.choosers.forEach((index) => {
-            if (this.isCpu(index)){
-                menu.select(index);
-            }
-        });
-        this._previousMenuInputs = this.players.map((player) => player.getMenuInput());
-    }
-
-    /* Reads each human player's menu input. Character select: left and right move, up and down change palette.
-       Level select: left and right move. Post-game: up and down move. A light attack or jump press selects. */
-    private updateMenu(elapsed: number): void {
-        const menu = this.menu;
-        this.players.forEach((player, index) => {
-            if (this.isCpu(index) || index >= menu.choices.length){
-                return;
-            }
-            const input = player.getMenuInput();
-            const previous = this._previousMenuInputs[index] || input;
-            const pressed = (axis: "x" | "y") => Math.abs(input[axis]) >= 0.5 && Math.abs(previous[axis]) < 0.5 ? Math.sign(input[axis]) : 0;
-            if (menu instanceof PostGameMenu){
-                if (pressed("y")) menu.move(index, -pressed("y"));
-            } else {
-                if (pressed("x")) menu.move(index, pressed("x"));
-                if (menu instanceof CharacterSelectMenu && pressed("y")) menu.cyclePalette(index, pressed("y"));
-            }
-            if (input.confirm && !previous.confirm){
-                menu.select(index);
-            }
-            this._previousMenuInputs[index] = input;
-        });
-        menu.tick(elapsed);
-        const cpu = menu.choices.map((_, index) => this.isCpu(index));
-        if (menu instanceof CharacterSelectMenu){
-            this.gameUI.characterSelectScreen.update(menu, elapsed, cpu);
-            if (menu.allChosen()){
-                menu.choices.forEach((choice, index) => {
-                    this.session.players[index].character = choice.selected as Character;
-                    this.session.players[index].palette = menu.palettes[index];
-                });
-                this.openLevelSelect();
-            }
-        } else if (menu instanceof LevelSelectMenu){
-            this.gameUI.levelSelectScreen.update(menu, elapsed);
-            const level = menu.outcome();
-            if (level !== null){
-                this.session.level = level;
-                this.startBattle();
-            }
-        } else {
-            this.gameUI.postGameScreen.update(menu, elapsed);
-            const outcome = menu.outcome();
-            if (outcome === PostGameOption.Rematch){
-                this.restart();
-                this.gameUI.showBattleUi();
-            } else if (outcome === PostGameOption.CharacterSelect){
-                this._battleMusic?.stop();
-                this._mainMenuMusic?.play();
-                this.openCharacterSelect();
-            } else if (outcome === PostGameOption.Exit){
-                this.endBattle();
-            }
-        }
-    }
-
-    /* Selects OPTION for the player using the keyboard, who also holds the mouse, or for player 1 when no one does.
-       In level select only the picker's clicks count. */
+    /* Sends a click on OPTION in the next input frame of the player using the keyboard, who also holds the mouse, or
+       of player 1 when no one does. In level select only the picker's clicks count. */
     public selectMenuOptionByPointer(option: number): void {
         if (!this.menu){
             return;
@@ -601,62 +862,16 @@ export class Game {
         if (this.menu instanceof LevelSelectMenu && player !== this.menu.picker){
             return;
         }
-        this.menu.select(player, option);
-    }
-
-    /* Cursors start on each player's character and palette from the session: the last game's, or the first character for a new session. */
-    private openCharacterSelect(): void {
-        const menu = new CharacterSelectMenu(this.session.players.map((p) => p.character), this.session.players.map((p) => p.palette));
-        this.openMenu(menu);
-        this.gameUI.showCharacterSelect(menu, menu.choices.map((_, index) => this.isCpu(index)));
-    }
-
-    /* The session's level picker chooses, starting on the current level. */
-    private openLevelSelect(): void {
-        const menu = new LevelSelectMenu(this.session.players.length, this.session.levelPicker, this.session.level);
-        this.openMenu(menu);
-        this.gameUI.showLevelSelect(menu, this.isCpu(menu.picker));
-    }
-
-    /* Records the game in the session and opens the post-game menu: the one player with stocks left wins, otherwise it is a draw. */
-    private endGame(): void {
-        if (!this.session){
-            return;
-        }
-        const standing = this.players.filter((player) => player.getStocks() > 0);
-        const winner = standing.length === 1 ? standing[0].getIndex() : null;
-        this.session.recordGameResult(winner);
-        this.players.forEach((player) => {
-            player.setEnabled(false);
-            this.gameUI.setPlayerScore(player.getIndex(), this.session.players[player.getIndex()].score);
-        });
-        const menu = new PostGameMenu(this.session.players.length);
-        this.openMenu(menu);
-        this.gameUI.showPostGame(winner === null ? "DRAW" : "PLAYER " + (winner + 1) + " WINS", this.session, menu);
+        this._pendingPointer = { player, option };
     }
 
     /* Starts a session against a CPU player 2, leaving a connected second device unused. */
     public startOnePlayer(): void{
-        this._currentMaxPlayers = 1;
-        this.session = new Session(this._maxPlayers, this._maxPlayers - this._currentMaxPlayers);
-        this.inMenu = false;
-        this.openCharacterSelect();
+        this.beginSession(1, newSessionSeed());
     }
 
     public startTwoPlayer(): void{
-        this._currentMaxPlayers = 2;
-        this.session = new Session(this._maxPlayers);
-        this.inMenu = false;
-        this.openCharacterSelect();
-    }
-
-    /* Starts the session's next game from level select. */
-    private startBattle(): void{
-        this.restart();
-        this._mainMenuMusic?.stop();
-        this.gameUI.showBattleUi();
-        this._battleMusic?.stop();
-        this._battleMusic?.play();
+        this.beginSession(2, newSessionSeed());
     }
 
     /* Ends the session and returns to the main menu, where each connected device has a waiting player again. */
@@ -664,6 +879,9 @@ export class Game {
         this.session = null;
         this.menu = null;
         this._gameEndTimer = 0;
+        this.result = Game.NO_RESULT;
+        this.phase = SessionPhase.None;
+        this._presentedPhase = SessionPhase.None;
         this.players.forEach((player) => player.dispose());
         this.players = [];
         for (let i = 0; i < this.devices.length && i < this._maxPlayers; ++i){
@@ -671,9 +889,8 @@ export class Game {
             this.players.push(new Player(this, this.gameScene, i, this.deviceSourceManager.getDeviceSource(device.deviceType, device.deviceSlot), false, device.deviceType == DeviceType.Touch));
         }
         this.inMenu = true;
-        this._battleMusic?.stop();
         this.gameUI.showMainMenu();
-        this._mainMenuMusic?.play();
+        this.playMusic("main");
     }
 
     public reportHit(hit: HitEvent){
@@ -735,7 +952,7 @@ createRenderEngine(canvas).then((engine) => {
         setSoundEnabled: (enabled: boolean): void => setSoundEnabled(enabled),
         /* A copy of the session in progress, or null in the menus; read by tools/smoke-test.js. */
         getSession: (): Session | null => game.session ? JSON.parse(JSON.stringify(game.session)) : null,
-        /* Each player's stocks, health, death state and stage position, plus whether a game result is showing. */
+        /* Each player's stocks, health, death state and stage position, the game's result, and whether the post-game menu is showing. */
         getMatchState: () => ({
             players: game.players.map((player) => ({
                 stocks: player.getStocks(),
@@ -743,7 +960,9 @@ createRenderEngine(canvas).then((engine) => {
                 dead: player.isDead(),
                 x: player.getPosition().x
             })),
-            showingResult: game.menu instanceof PostGameMenu
+            showingResult: game.phase === SessionPhase.PostGame,
+            /* The simulation's result: null while the game is played, "draw", or the winner's index. */
+            result: game.result === Game.NO_RESULT ? null : game.result === Game.DRAW ? "draw" : game.result
         }),
         /* The open session menu, as its screen name plus a copy of its state, or null. */
         getMenu: () => game.menu ? {
@@ -762,7 +981,16 @@ createRenderEngine(canvas).then((engine) => {
             saveSim: (): number[] => Array.from(game.serialize()),
             loadSim: (bytes: number[]): void => game.deserialize(new Uint8Array(bytes)),
             hashSim: (): number => game.hash(),
-            getSimTick: (): number => game.simTick
+            getSimTick: (): number => game.simTick,
+            /* Starts a session as the One Player (1) or Two Players (2) choice does, from SEED. */
+            beginSession: (humanCount: number, seed: number): void => game.beginSession(humanCount, seed),
+            /* The session's phase name: None, CharacterSelect, LevelSelect, Battle, PostGame or Ended. */
+            getPhase: (): string => SessionPhase[game.phase],
+            /* Records every session started from now on; getRecording returns the current one; replay plays one
+               back paused and returns the hash after each tick. */
+            setRecordSessions: (record: boolean): void => { game.recordSessions = record; },
+            getRecording: (): SessionRecording | null => game.recording,
+            replay: (recording: SessionRecording): number[] => game.replay(recording)
         }
     };
     const dispatchCRTShaderChange = (enabled: boolean) => {

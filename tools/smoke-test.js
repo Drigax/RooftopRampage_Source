@@ -284,7 +284,7 @@ function emulateGamepad(presentAtLoad) {
         for (let i = 0; i < 3; i++) await shot(name(`4-getup-${i}`));
         const separated = (s) => Math.abs(s.players[0].x - s.players[1].x) >= 3.99;
         s = await waitForState(separated, 15000);
-        expect("getup attack", !s.players[0].dead && s.players[0].health === 100 && s.players[1].health === 100
+        expect("getup attack", !s.players[0].dead && s.players[0].health === 10000 && s.players[1].health === 10000
             && separated(s), { separation: Math.abs(s.players[0].x - s.players[1].x), ...s });
 
         /* Player 2 gets up with player 1 pinned against the right wall: player 1 cannot be knocked 4 units away,
@@ -337,7 +337,7 @@ function emulateGamepad(presentAtLoad) {
         m = await menuClosed(3000);
         s = await state();
         await shot(name("8-second-game"));
-        expect("second game starts", m === null && s.players.every((p) => p.stocks === 2 && !p.dead && p.health === 100), s);
+        expect("second game starts", m === null && s.players.every((p) => p.stocks === 2 && !p.dead && p.health === 10000), s);
 
         /* Second game: player 1 loses both stocks; player 2 (the keyboard) moves down to Exit and confirms with J. */
         await page.evaluate(() => window.rooftopRampage.debug.knockOut(0));

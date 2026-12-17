@@ -10,7 +10,9 @@
     "start:dev": "webpack serve --mode=development --port 3000",
     "smoke": "node tools/smoke-test.js dist smoke-shots",
     "serve": "node tools/serve.js dist 8080",
-    "determinism": "node tools/determinism-check.js dist"
+    "determinism": "node tools/determinism-check.js dist",
+    "replay": "node tools/replay-check.js dist",
+    "replay:regression": "node tools/replay-check.js dist tools/recordings"
   },
   "author": "drigax",
   "license": "ISC",

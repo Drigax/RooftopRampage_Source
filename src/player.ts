@@ -67,11 +67,13 @@ export enum InputButton {
     SwitchGun = 16
 }
 
-/* One player's input for one tick: stick axes as integers in [-127, 127] (right and up positive) and button bits. */
+/* One player's input for one tick: stick axes as integers in [-127, 127] (right and up positive), button bits, and
+   POINTER, a menu option clicked this tick plus one (0 or absent for none). */
 export interface PlayerInput {
     x: number;
     y: number;
     buttons: number;
+    pointer?: number;
 }
 
 export function encodeInput(x: number, y: number, jump: boolean, dash: boolean, light: boolean, heavy: boolean, switchGun: boolean): PlayerInput {
@@ -183,7 +185,9 @@ export class Player implements IDisposable {
     protected _flipped: boolean = false; /* true means that the player is facing left (-X), false means the player is facing right (+X) */
     protected _gunDrawn: boolean = false;
     private _health: number;
-    private _maxHealth: number = 100;
+    /* Health per stock, in integer points; damage is whole points, so health stays an integer. */
+    public static readonly MAX_HEALTH = 10000;
+    private _maxHealth: number = Player.MAX_HEALTH;
     private _dieTimer: number = 5;
     private _dieTimerCurrent: number;
     /* Stocks left in this game. Losing a stock with one left gets the player up with the getup attack; losing the last one ends the game. */
@@ -321,24 +325,17 @@ export class Player implements IDisposable {
         this._deviceSource = deviceSource;
         this._useTouchscreen = useTouchscreen;
         this.setEnabled(enabled);
-        this._init().then(() => {
-            if (this._disposed) {
-                return;
-            }
-            this._initialized = true;
-        });
+        this._init();
+        this._initialized = true;
     }
 
-    private _init(): Promise<any> {
-        const promises: Promise<any>[] = []
+    /* Builds the player synchronously, so a player created during a tick steps on the next one. */
+    private _init(): void {
         this._transform = new TransformNode(this.getName(), this._scene);
 
-        this._setupColliders()
-        promises.push(this._setupAnimations());
-        return Promise.all(promises).then(() => {
-            this.reset();
-            return Promise.resolve();
-        });
+        this._setupColliders();
+        this._setupAnimations();
+        this.reset();
     }
 
     public setEnabled(enabled:boolean) : void {
@@ -769,7 +766,7 @@ export class Player implements IDisposable {
         this._light1Attack.hitCastVectors = [new Vector3(0.64, 0, 0)];
         this._light1Attack.hitstun = 0.1;
         this._light1Attack.launchDirection = new Vector3(1, 0, 0);
-        this._light1Attack.damage = 5;
+        this._light1Attack.damage = 500;
         this._light1Attack.startupFrame = 78;
         this._light1Attack.activeFrame = 80;
         this._light1Attack.recoveryFrame = 81;
@@ -808,7 +805,7 @@ export class Player implements IDisposable {
         this._light2Attack.hitCastVectors = [new Vector3(0.64, 0, 0)];
         this._light2Attack.hitstun = 0.1;
         this._light2Attack.launchDirection = new Vector3(1, 0, 0);
-        this._light2Attack.damage = 5;
+        this._light2Attack.damage = 500;
         this._light2Attack.startupFrame = 82;
         this._light2Attack.activeFrame = 84;
         this._light2Attack.recoveryFrame = 86;
@@ -846,7 +843,7 @@ export class Player implements IDisposable {
         this._lightRapidJabAttack.hitCastVectors = [new Vector3(0.7, 0, 0), new Vector3(0.49, 0.49, 0), new Vector3(0.49, -0.49, 0)];
         this._lightRapidJabAttack.hitstun = 0.3;
         this._lightRapidJabAttack.launchDirection = new Vector3(1, 0, 0);
-        this._lightRapidJabAttack.damage = 2;
+        this._lightRapidJabAttack.damage = 200;
         this._lightRapidJabAttack.startupFrame = 87;
         this._lightRapidJabAttack.activeFrame = 87;
         this._lightRapidJabAttack.recoveryFrame = 92;
@@ -886,7 +883,7 @@ export class Player implements IDisposable {
         this._lightFinisherAttack.hitCastVectors = [new Vector3(0.64, 0, 0)];
         this._lightFinisherAttack.hitstun = 0.3;
         this._lightFinisherAttack.launchDirection = new Vector3(10, 5, 0);
-        this._lightFinisherAttack.damage = 15;
+        this._lightFinisherAttack.damage = 1500;
         this._lightFinisherAttack.startupFrame = 93;
         this._lightFinisherAttack.activeFrame = 95;
         this._lightFinisherAttack.recoveryFrame = 103;
@@ -920,7 +917,7 @@ export class Player implements IDisposable {
         this._heavy1Attack.hitCastVectors = [new Vector3(0.82, 0, 0)];
         this._heavy1Attack.hitstun = 0.5;
         this._heavy1Attack.launchDirection = new Vector3(15, 5, 0);
-        this._heavy1Attack.damage = 20;
+        this._heavy1Attack.damage = 2000;
         this._heavy1Attack.startupFrame = 115;
         this._heavy1Attack.activeFrame = 121;
         this._heavy1Attack.recoveryFrame = 123;
@@ -955,7 +952,7 @@ export class Player implements IDisposable {
         this._heavyLauncherAttack.hitCastVectors = [new Vector3(0.64, 0.72, 0)];
         this._heavyLauncherAttack.hitstun = 0.25;
         this._heavyLauncherAttack.launchDirection = new Vector3(1, 10, 0);
-        this._heavyLauncherAttack.damage = 10;
+        this._heavyLauncherAttack.damage = 1000;
         this._heavyLauncherAttack.startupFrame = 109;
         this._heavyLauncherAttack.activeFrame = 111;
         this._heavyLauncherAttack.recoveryFrame = 113;
@@ -993,7 +990,7 @@ export class Player implements IDisposable {
         this._jumpKickAttack.hitCastVectors = [new Vector3(0.70, 0, 0)];
         this._jumpKickAttack.hitstun = 0.3;
         this._jumpKickAttack.launchDirection = new Vector3(10, 2.5, 0);
-        this._jumpKickAttack.damage = 10;
+        this._jumpKickAttack.damage = 1000;
         this._jumpKickAttack.startupFrame = 49;
         this._jumpKickAttack.activeFrame = 49;
         this._jumpKickAttack.recoveryFrame = 57;
@@ -1036,7 +1033,7 @@ export class Player implements IDisposable {
         this._jumpDiveKickAttack.hitCastVectors = [new Vector3(0.5, -0.5, 0)];
         this._jumpDiveKickAttack.hitstun = 0.3;
         this._jumpDiveKickAttack.launchDirection = new Vector3(10, -20, 0);
-        this._jumpDiveKickAttack.damage = 20;
+        this._jumpDiveKickAttack.damage = 2000;
         this._jumpDiveKickAttack.startupFrame = 58;
         this._jumpDiveKickAttack.activeFrame = 58;
         this._jumpDiveKickAttack.recoveryFrame = 66;
@@ -1080,7 +1077,7 @@ export class Player implements IDisposable {
         this._shootGunAttack.hitCastVectors = [new Vector3(100, 0, 0)];
         this._shootGunAttack.hitstun = 0.3;
         this._shootGunAttack.launchDirection = new Vector3(10, 5, 0);
-        this._shootGunAttack.damage = 10;
+        this._shootGunAttack.damage = 1000;
         this._shootGunAttack.startupFrame = 188;
         this._shootGunAttack.activeFrame = 191;
         this._shootGunAttack.recoveryFrame = 192;
@@ -1125,7 +1122,7 @@ export class Player implements IDisposable {
         this._shootGunPos45Attack.hitCastVectors = [new Vector3(70.7, 70.7, 0)];
         this._shootGunPos45Attack.hitstun = 0.3;
         this._shootGunPos45Attack.launchDirection = new Vector3(10, 5, 0);
-        this._shootGunPos45Attack.damage = 10;
+        this._shootGunPos45Attack.damage = 1000;
         this._shootGunPos45Attack.startupFrame = 200;
         this._shootGunPos45Attack.activeFrame = 203;
         this._shootGunPos45Attack.recoveryFrame = 204;
@@ -1172,7 +1169,7 @@ export class Player implements IDisposable {
         this._jumpShootGunAttack.hitCastVectors = [new Vector3(100, 0, 0)];
         this._jumpShootGunAttack.hitstun = 0.3;
         this._jumpShootGunAttack.launchDirection = new Vector3(10, 5, 0);
-        this._jumpShootGunAttack.damage = 10;
+        this._jumpShootGunAttack.damage = 1000;
         this._jumpShootGunAttack.startupFrame = 212;
         this._jumpShootGunAttack.activeFrame = 215;
         this._jumpShootGunAttack.recoveryFrame = 216;
@@ -1220,7 +1217,7 @@ export class Player implements IDisposable {
         this._jumpShootGunPos45Attack.hitCastVectors = [new Vector3(70.7, 70.7, 0)];
         this._jumpShootGunPos45Attack.hitstun = 0.3;
         this._jumpShootGunPos45Attack.launchDirection = new Vector3(10, 5, 0);
-        this._jumpShootGunPos45Attack.damage = 10;
+        this._jumpShootGunPos45Attack.damage = 1000;
         this._jumpShootGunPos45Attack.startupFrame = 224;
         this._jumpShootGunPos45Attack.activeFrame = 227;
         this._jumpShootGunPos45Attack.recoveryFrame = 228;
@@ -1267,7 +1264,7 @@ export class Player implements IDisposable {
         this._jumpShootGunNeg45Attack.hitCastVectors = [new Vector3(70.7, -70.7, 0)];
         this._jumpShootGunNeg45Attack.hitstun = 0.3;
         this._jumpShootGunNeg45Attack.launchDirection = new Vector3(10, 5, 0);
-        this._jumpShootGunNeg45Attack.damage = 10;
+        this._jumpShootGunNeg45Attack.damage = 1000;
         this._jumpShootGunNeg45Attack.startupFrame = 236;
         this._jumpShootGunNeg45Attack.activeFrame = 239;
         this._jumpShootGunNeg45Attack.recoveryFrame = 240;
@@ -1563,10 +1560,17 @@ export class Player implements IDisposable {
         return out;
     }
 
-    /* The input frame the player's device gives this tick, quantized as it would be sent over the network. */
+    /* The input frame the player's device gives this tick, quantized as it would be sent over the network. Reading the
+       device leaves the player's state as it was, so a live session and its replay hold the same state; the frame
+       reaches the player through step. */
     public sampleInput(): PlayerInput {
+        const saved = [this._moveInput.x, this._moveInput.y, this._moveInput.z, this._jumpInput, this._dashInput,
+            this._lightAttackInput, this._heavyAttackInput, this._switchGunInput] as const;
         this._updateInput();
-        return encodeInput(this._moveInput.x, this._moveInput.y, this._jumpInput, this._dashInput, this._lightAttackInput, this._heavyAttackInput, this._switchGunInput);
+        const input = encodeInput(this._moveInput.x, this._moveInput.y, this._jumpInput, this._dashInput, this._lightAttackInput, this._heavyAttackInput, this._switchGunInput);
+        this._moveInput.copyFromFloats(saved[0], saved[1], saved[2]);
+        [, , , this._jumpInput, this._dashInput, this._lightAttackInput, this._heavyAttackInput, this._switchGunInput] = saved;
+        return input;
     }
 
     private _applyInput(input: PlayerInput): void {
@@ -1578,7 +1582,14 @@ export class Player implements IDisposable {
         this._switchGunInput = (input.buttons & InputButton.SwitchGun) !== 0;
     }
 
+    /* Reads the player's device into the input fields. A player with no device, such as a remote or replayed one, reads
+       as idle; its input frames come from outside. */
     protected _updateInput(): void {
+        if (!this._deviceSource && !this._useTouchscreen) {
+            this._moveInput.setAll(0);
+            this._jumpInput = this._dashInput = this._lightAttackInput = this._heavyAttackInput = this._switchGunInput = false;
+            return;
+        }
         let deviceType = this._useTouchscreen ? DeviceType.Touch : this.deviceSource.deviceType;
         switch(deviceType) {
             case DeviceType.Keyboard:
@@ -1988,7 +1999,7 @@ export class Player implements IDisposable {
     }
 
     private _takeDamage(damage: number){
-        this._setHealth(this._health -= damage);
+        this._setHealth(Math.max(0, this._health - damage));
         if (this._health <= 0){
             this.die();
         }
@@ -2118,8 +2129,22 @@ export class Player implements IDisposable {
     }
 
     /* The inputs menus read: movement (right and up are positive) and a confirm press (light attack or jump). */
-    public getMenuInput(): { x: number, y: number, confirm: boolean } {
-        return { x: this._moveInput.x, y: this._moveInput.y, confirm: !!(this._lightAttackInput || this._jumpInput) };
+    /* Shows the player in PALETTE, replacing the sprite when the palette changes. Presentation only. */
+    public setPalette(palette: number): void {
+        if (palette === this._palette) {
+            return;
+        }
+        this._palette = palette;
+        const visible = this._spritePlayer.isVisible;
+        this._spritePlayer.dispose();
+        const spriteManager = Player.paletteSpriteManagers[palette] || Player.paletteSpriteManagers[0];
+        this._spritePlayer = new Sprite("Player_" + this._playerIndex + "_CharacterSprite", spriteManager);
+        this._spritePlayer.isVisible = visible;
+    }
+
+    /* Shows or hides the player's sprite. Presentation only. */
+    public setVisible(visible: boolean): void {
+        this._spritePlayer.isVisible = visible;
     }
 
     public getStocks(): number {

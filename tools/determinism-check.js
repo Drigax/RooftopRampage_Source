@@ -1,13 +1,19 @@
 #!/usr/bin/env node
 /*
- * Determinism check for a production build: serves BUILD_DIR, starts a one-player game in headless Chromium, pauses
- * the real-time loop and steps the simulation itself through window.rooftopRampage.debug, with scripted inputs for
- * player 1 and the CPU playing player 2. Checks that:
- *   1. a snapshot saved, restored and saved again gives the same bytes;
- *   2. replaying TICKS ticks from a restored snapshot gives the same state hash on every tick;
- *   3. a rollback (run ahead on wrong inputs, restore the earlier snapshot, re-run on the right ones) ends on the same
- *      hash as the straight run;
- *   4. the run had hits in it (some player lost health), so the check covered combat.
+ * Determinism check for a production build: serves BUILD_DIR, leaves the title screen in headless Chromium, pauses
+ * the real-time loop and steps the simulation itself through window.rooftopRampage.debug. A one-player session starts
+ * from a fixed seed at character select; scripted inputs for player 1 confirm the menus and then fight, and the CPU
+ * plays player 2. Checks that:
+ *   1. two sessions started from the same seed save the same bytes;
+ *   2. a snapshot saved, restored and saved again gives the same bytes;
+ *   3. the scripted menu presses reach a game;
+ *   4. replaying TICKS ticks from the session's start gives the same state hash on every tick;
+ *   5. rollbacks (run ahead on wrong inputs, restore the earlier snapshot, re-run on the right ones) end on the same
+ *      hash as the straight run: one from the menus across the start of the game, one in the game;
+ *   6. the run had hits in it (some player lost health), so the check covered combat;
+ *   7. knocking out the CPU's two stocks decides the result in the simulation, player 1 winning, on the same tick
+ *      and with the same hash in two runs from the same snapshot, and a Rematch press in the post-game menu starts
+ *      the next game with the win recorded.
  *
  * Usage: node tools/determinism-check.js [BUILD_DIR=dist] [TICKS=900] [RENDERER=webgl]
  *   npm run build && npm run determinism
@@ -27,7 +33,14 @@ const renderer = process.argv[4] || "webgl";
 function checkInPage(ticks) {
     const rr = window.rooftopRampage;
     const debug = rr.debug;
-    /* Scripted inputs for player 1 from a fixed seed: walk at the CPU, jump, dash and attack in bursts. */
+    const SEED = 42;
+    const LIGHT = 4;
+    const MENU_TICKS = 30;
+    const idle = { x: 0, y: 0, buttons: 0 };
+    const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+    /* Player 1's script: select on ticks 5 and 15 (character, then level when player 1 picks it), then fight from a
+       fixed seed: walk at the CPU, jump, dash and attack in bursts. */
     let seed = 12345;
     const random = () => {
         let t = (seed = (seed + 0x6D2B79F5) | 0);
@@ -36,8 +49,12 @@ function checkInPage(ticks) {
         return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
     const script = [];
-    let held = { x: 127, y: 0, buttons: 0 };
+    let held = idle;
     for (let i = 0; i < ticks; i++) {
+        if (i < MENU_TICKS) {
+            script.push(i === 5 || i === 15 ? { x: 0, y: 0, buttons: LIGHT } : idle);
+            continue;
+        }
         if (i % 12 === 0) {
             const r = random();
             held = {
@@ -49,7 +66,8 @@ function checkInPage(ticks) {
         }
         script.push(held);
     }
-    const wrong = script.map((input) => ({ x: -input.x, y: 0, buttons: input.buttons ^ 4 }));
+    /* Wrong inputs move the cursor and never select, so a rollback from the menus has to undo staying in them. */
+    const wrong = script.map((input) => ({ x: -input.x || 127, y: 0, buttons: input.buttons & ~LIGHT }));
     /* The CPU's entry is left out, so it plays from its own decisions and the seeded random numbers. */
     const run = (inputs, from, to, hashes) => {
         for (let i = from; i < to; i++) {
@@ -57,38 +75,62 @@ function checkInPage(ticks) {
             if (hashes) hashes.push(debug.hashSim());
         }
     };
-
-    debug.setSimPaused(true);
-    const start = debug.saveSim();
     const results = {};
 
-    debug.loadSim(start);
-    const again = debug.saveSim();
-    results.roundTrip = start.length === again.length && start.every((b, i) => b === again[i]);
+    debug.setSimPaused(true);
+    debug.beginSession(1, SEED);
+    const first = debug.saveSim();
+    debug.beginSession(1, SEED);
+    const start = debug.saveSim();
+    results.sessionStart = same(first, start);
     results.snapshotBytes = start.length;
 
-    const healthAtStart = rr.getMatchState().players.map((p) => p.health + p.stocks * 1000);
-    const first = [];
-    run(script, 0, ticks, first);
-    const healthAtEnd = rr.getMatchState().players.map((p) => p.health + p.stocks * 1000);
-    results.combat = healthAtEnd.some((h, i) => h < healthAtStart[i]);
-    results.healthAtEnd = rr.getMatchState().players;
+    debug.loadSim(start);
+    results.roundTrip = same(start, debug.saveSim());
+
+    const straight = [];
+    run(script, 0, MENU_TICKS, straight);
+    results.phaseAfterMenus = debug.getPhase();
+    const battleStart = debug.saveSim();
+    const healthAtStart = rr.getMatchState().players.map((p) => p.health + p.stocks * 100000);
+    run(script, MENU_TICKS, ticks, straight);
+    results.combat = rr.getMatchState().players.some((p, i) => p.health + p.stocks * 100000 < healthAtStart[i]);
+    results.playersAtEnd = rr.getMatchState().players;
 
     debug.loadSim(start);
-    const second = [];
-    run(script, 0, ticks, second);
-    const diverged = first.findIndex((h, i) => h !== second[i]);
-    results.replayDivergedAt = diverged;
+    const replay = [];
+    run(script, 0, ticks, replay);
+    results.replayDivergedAt = straight.findIndex((h, i) => h !== replay[i]);
 
-    const split = Math.floor(ticks / 2);
-    debug.loadSim(start);
-    run(script, 0, split);
-    const checkpoint = debug.saveSim();
-    run(wrong, split, Math.min(ticks, split + 60));
-    debug.loadSim(checkpoint);
-    run(script, split, ticks);
-    results.rollbackHash = debug.hashSim();
-    results.straightHash = first[first.length - 1];
+    results.rollbacks = [10, Math.floor((MENU_TICKS + ticks) / 2)].map((split) => {
+        debug.loadSim(start);
+        run(script, 0, split);
+        const checkpoint = debug.saveSim();
+        run(wrong, split, Math.min(ticks, split + 60));
+        debug.loadSim(checkpoint);
+        run(script, split, ticks);
+        return { split, hash: debug.hashSim(), straight: straight[straight.length - 1] };
+    });
+
+    /* Game end: player 1 stands still while the CPU loses both stocks; the second knockout waits out the getup. Then
+       player 1 presses select on Rematch, which the CPU chose already. */
+    const playToResult = () => {
+        debug.loadSim(battleStart);
+        debug.knockOut(1);
+        let tick = 0;
+        while (rr.getMatchState().players[1].dead && tick < 1200) { debug.stepSim([idle]); tick++; }
+        for (let i = 0; i < 120; i++, tick++) debug.stepSim([idle]);
+        debug.knockOut(1);
+        while (rr.getMatchState().result === null && tick < 2400) { debug.stepSim([idle]); tick++; }
+        const end = { result: rr.getMatchState().result, phase: debug.getPhase(), tick: debug.getSimTick(), hash: debug.hashSim() };
+        debug.stepSim([{ x: 0, y: 0, buttons: LIGHT }]);
+        debug.stepSim([idle]);
+        end.afterRematch = debug.getPhase();
+        end.scores = rr.getSession().players.map((p) => p.score);
+        return end;
+    };
+    results.endA = playToResult();
+    results.endB = playToResult();
 
     debug.setSimPaused(false);
     return results;
@@ -104,37 +146,36 @@ function checkInPage(ticks) {
     const browser = await chromium.launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
         "--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-webgpu-adapter=swiftshader"] });
     const failures = [];
+    const check = (ok, message) => { if (!ok) failures.push(message); };
     try {
         const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
         page.on("pageerror", (e) => failures.push(`page error: ${e.message}`));
         await page.goto(url, { waitUntil: "load" });
         await page.waitForTimeout(8000);
-        const holdKey = async (key) => { await page.keyboard.down(key); await page.waitForTimeout(200); await page.keyboard.up(key); await page.waitForTimeout(300); };
-
-        /* Title, then One Player, then confirm character and level. */
+        /* A key press leaves the title screen and makes the keyboard player 1. */
         await page.keyboard.press("Enter");
         await page.waitForTimeout(2000);
-        const box = await page.locator("#renderCanvas").boundingBox();
-        await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.63);
-        await page.waitForTimeout(2000);
-        for (let i = 0; i < 2 && await page.evaluate(() => window.rooftopRampage.getMenu() !== null); i++) {
-            await holdKey("KeyJ");
-        }
-        if (await page.evaluate(() => window.rooftopRampage.getMenu() !== null)) {
-            throw new Error("the session menus did not lead to a game");
-        }
-        await page.waitForTimeout(1000);
 
         const r = await page.evaluate(checkInPage, ticks);
         console.log(`snapshot: ${r.snapshotBytes} bytes`);
+        console.log(`two sessions from one seed: ${r.sessionStart ? "same bytes" : "DIFFERENT bytes"}`);
+        check(r.sessionStart, "two sessions from the same seed start differently");
         console.log(`save, restore, save: ${r.roundTrip ? "same bytes" : "DIFFERENT bytes"}`);
-        if (!r.roundTrip) failures.push("a restored snapshot saves different bytes");
+        check(r.roundTrip, "a restored snapshot saves different bytes");
+        console.log(`phase after the menu presses: ${r.phaseAfterMenus}`);
+        check(r.phaseAfterMenus === "Battle", `the menu presses did not reach a game (phase ${r.phaseAfterMenus})`);
         console.log(`replay of ${ticks} ticks: ${r.replayDivergedAt < 0 ? "same hash on every tick" : `diverged at tick ${r.replayDivergedAt}`}`);
-        if (r.replayDivergedAt >= 0) failures.push(`replay diverged at tick ${r.replayDivergedAt}`);
-        console.log(`rollback: ${r.rollbackHash === r.straightHash ? "same" : "DIFFERENT"} final hash (${r.rollbackHash} vs ${r.straightHash})`);
-        if (r.rollbackHash !== r.straightHash) failures.push("rollback ends on a different hash");
-        console.log(`players at the end: ${JSON.stringify(r.healthAtEnd)}`);
-        if (!r.combat) failures.push("no player lost health, so the run did not cover combat");
+        check(r.replayDivergedAt < 0, `replay diverged at tick ${r.replayDivergedAt}`);
+        r.rollbacks.forEach((b) => {
+            console.log(`rollback from tick ${b.split}: ${b.hash === b.straight ? "same" : "DIFFERENT"} final hash (${b.hash} vs ${b.straight})`);
+            check(b.hash === b.straight, `rollback from tick ${b.split} ends on a different hash`);
+        });
+        console.log(`players at the end: ${JSON.stringify(r.playersAtEnd)}`);
+        check(r.combat, "no player lost health, so the run did not cover combat");
+        console.log(`game end: ${JSON.stringify(r.endA)}, again: ${JSON.stringify(r.endB)}`);
+        check(r.endA.result === 0 && r.endA.phase === "PostGame", `game end: expected player 1 to win into the post-game menu, got ${JSON.stringify(r.endA)}`);
+        check(r.endA.tick === r.endB.tick && r.endA.hash === r.endB.hash, "game end: the two runs decided the result differently");
+        check(r.endA.afterRematch === "Battle" && r.endA.scores[0] === 1, `rematch: expected the next game with player 1 on 1 win, got ${JSON.stringify(r.endA)}`);
     } catch (e) {
         failures.push(e.message);
     } finally {
