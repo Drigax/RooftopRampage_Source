@@ -2,6 +2,7 @@ const path = require("path");
 const fs = require('fs');
 const HtmlWebpackPlugin = require('html-webpack-plugin');
 const CopyWebpackPlugin = require('copy-webpack-plugin');
+const { DefinePlugin } = require('webpack');
 const appDirectory = fs.realpathSync(process.cwd());
 
 module.exports = (env, argv) => ({
@@ -38,6 +39,11 @@ module.exports = (env, argv) => ({
         ]
     },
     plugins: [
+        /* Debug and test hooks: in development builds and in `--env debug` builds (npm run build:test), never in the
+           production build. */
+        new DefinePlugin({
+            DEBUG_HOOKS: JSON.stringify(argv.mode !== 'production' || !!(env && env.debug))
+        }),
         new CopyWebpackPlugin({ //uncomment for for production build.
             patterns: [
                 { from: 'public', globOptions: { ignore: ['**/index.html'] } }

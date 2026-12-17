@@ -1000,7 +1000,11 @@ createRenderEngine(canvas).then((engine) => {
         isCRTShaderEffectEnabled: (): boolean => game.gameUI.crtShaderEffectEnabled,
         setCRTShaderEffectEnabled: (enabled: boolean): void => game.gameUI.setCRTShaderEffectEnabled(enabled),
         isSoundEnabled: (): boolean => isSoundEnabled(),
-        setSoundEnabled: (enabled: boolean): void => setSoundEnabled(enabled),
+        setSoundEnabled: (enabled: boolean): void => setSoundEnabled(enabled)
+    };
+    /* Test and debugging hooks, compiled only into test and development builds (DEBUG_HOOKS); the production build
+       leaves them out. */
+    if (DEBUG_HOOKS) Object.assign((window as any).rooftopRampage, {
         /* A copy of the session in progress, or null in the menus; read by tools/smoke-test.js. */
         getSession: (): Session | null => game.session ? JSON.parse(JSON.stringify(game.session)) : null,
         /* Each player's stocks, health, death state and stage position, the game's result, and whether the post-game menu is showing. */
@@ -1048,7 +1052,7 @@ createRenderEngine(canvas).then((engine) => {
             playRecording: (recording: SessionRecording): void => game.playRecording(recording),
             stopPlayback: (): void => game.stopPlayback()
         }
-    };
+    });
     const dispatchCRTShaderChange = (enabled: boolean) => {
         canvas.dispatchEvent(new CustomEvent("crtshaderchange", { detail: { enabled: enabled } }));
     };

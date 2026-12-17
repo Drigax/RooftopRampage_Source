@@ -4,15 +4,17 @@
   "description": "A networked simple fighting game that uses the Babylon.js and socket.io frameworks",
   "main": "game.ts",
   "scripts": {
-    "build": "webpack --mode=production",
+    "build": "webpack --mode=production && node tools/check-production.js dist",
+    "build:test": "webpack --mode=production --env debug --output-path dist-test",
     "profile": "webpack --profile --json > webpack-stats.json",
     "start": "webpack serve --port 3000",
     "start:dev": "webpack serve --mode=development --port 3000",
-    "smoke": "node tools/smoke-test.js dist smoke-shots",
+    "smoke": "node tools/smoke-test.js dist-test smoke-shots",
     "serve": "node tools/serve.js dist 8080",
-    "determinism": "node tools/determinism-check.js dist",
-    "replay": "node tools/replay-check.js dist",
-    "replay:regression": "node tools/replay-check.js dist tools/recordings"
+    "serve:test": "node tools/serve.js dist-test 8080",
+    "determinism": "node tools/determinism-check.js dist-test",
+    "replay": "node tools/replay-check.js dist-test",
+    "replay:regression": "node tools/replay-check.js dist-test tools/recordings"
   },
   "author": "drigax",
   "license": "ISC",

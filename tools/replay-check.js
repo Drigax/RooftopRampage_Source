@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /*
- * Two-client replay check for a production build. Records a session played live, then replays the recording in two
+ * Two-client replay check for a test build (npm run build:test). Records a session played live, then replays the recording in two
  * fresh clients (one on WebGPU, one on WebGL, each in its own browser context) and checks that every tick's state
  * hash matches across the live run and both replays.
  *
@@ -15,9 +15,9 @@
  * (tuning, a new state field) makes every recording diverge. --update then rewrites each recording's hashes from its
  * replay, after checking that the two clients agree with each other.
  *
- * Usage: node tools/replay-check.js [--update] [BUILD_DIR=dist] [RECORDING=-] [OUT=smoke-shots/replay-recording.json] [SECONDS=30]
- *   npm run build && npm run replay              live run, two replays
- *   npm run build && npm run replay:regression   every recording in tools/recordings/
+ * Usage: node tools/replay-check.js [--update] [BUILD_DIR=dist-test] [RECORDING=-] [OUT=smoke-shots/replay-recording.json] [SECONDS=30]
+ *   npm run build:test && npm run replay              live run, two replays
+ *   npm run build:test && npm run replay:regression   every recording in tools/recordings/
  *
  * Writes a live run's recording to OUT. Exits 1 when a client diverges (printing the first tick that differs), when a
  * recording is empty or from another recording version, or on a page error. Needs Playwright's Chromium:
@@ -30,7 +30,7 @@ const { serve } = require("./static-server");
 
 const update = process.argv.includes("--update");
 const args = process.argv.slice(2).filter((a) => a !== "--update");
-const buildDir = path.resolve(args[0] || "dist");
+const buildDir = path.resolve(args[0] || "dist-test");
 const recordingIn = args[1] && args[1] !== "-" ? path.resolve(args[1]) : null;
 const outPath = path.resolve(args[2] || "smoke-shots/replay-recording.json");
 const playSeconds = Number(args[3] || 30);
@@ -39,7 +39,7 @@ const PLAY_KEYS = ["KeyD", "KeyD", "KeyA", "Space", "KeyJ", "KeyJ", "KeyK", "Shi
 
 (async () => {
     if (!fs.existsSync(path.join(buildDir, "index.html"))) {
-        console.error(`no index.html in ${buildDir}: run npm run build first`);
+        console.error(`no index.html in ${buildDir}: run npm run build:test first`);
         process.exit(1);
     }
     const server = await serve(buildDir);

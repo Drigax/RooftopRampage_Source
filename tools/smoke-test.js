@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /*
- * Smoke test for a production build: serves BUILD_DIR, loads the game in headless Chromium and plays
+ * Smoke test for a test build (the production bundle with its debug hooks, npm run build:test): serves BUILD_DIR, loads the game in headless Chromium and plays
  * the title -> menu -> one-player match flow with keyboard and mouse input and toggles the CRT effect, once on
  * WebGPU (SwiftShader) and once with ?renderer=webgl. Then checks, on WebGPU, that a mouse click and an emulated
  * gamepad (connected after load, and present from page load) each leave the title screen, and plays a two-player game
@@ -8,8 +8,8 @@
  * the game's end, then the post-game menu (Character select beating Rematch, a locked character, a palette clash,
  * the loser picking the level) and a keyboard Exit to the main menu.
  *
- * Usage: node tools/smoke-test.js [BUILD_DIR=dist] [SHOT_DIR=smoke-shots]
- *   npm run build && npm run smoke
+ * Usage: node tools/smoke-test.js [BUILD_DIR=dist-test] [SHOT_DIR=smoke-shots]
+ *   npm run build:test && npm run smoke
  *
  * Fails (exit 1) on a page error, a failed or 4xx/5xx request, a console error, a sound that fails to
  * load, a step that leaves the canvas unchanged, a SOUND switch that is off after the first key press, a one-player
@@ -25,7 +25,7 @@ const path = require("path");
 const { chromium } = require("playwright-core");
 const { serve } = require("./static-server");
 
-const buildDir = path.resolve(process.argv[2] || "dist");
+const buildDir = path.resolve(process.argv[2] || "dist-test");
 const shotDir = path.resolve(process.argv[3] || "smoke-shots");
 const LOAD_WAIT_MS = 8000;
 const TRANSITION_TIMEOUT_MS = 10000;
@@ -81,7 +81,7 @@ function emulateGamepad(presentAtLoad) {
 
 (async () => {
     if (!fs.existsSync(path.join(buildDir, "index.html"))) {
-        console.error(`no index.html in ${buildDir}: run npm run build first`);
+        console.error(`no index.html in ${buildDir}: run npm run build:test first`);
         process.exit(1);
     }
     fs.mkdirSync(shotDir, { recursive: true });

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /*
- * Determinism check for a production build: serves BUILD_DIR, leaves the title screen in headless Chromium, pauses
+ * Determinism check for a test build (npm run build:test): serves BUILD_DIR, leaves the title screen in headless Chromium, pauses
  * the real-time loop and steps the simulation itself through window.rooftopRampage.debug. A one-player session starts
  * from a fixed seed at character select; scripted inputs for player 1 confirm the menus and then fight, and the CPU
  * plays player 2. Checks that:
@@ -15,8 +15,8 @@
  *      and with the same hash in two runs from the same snapshot, and a Rematch press in the post-game menu starts
  *      the next game with the win recorded.
  *
- * Usage: node tools/determinism-check.js [BUILD_DIR=dist] [TICKS=900] [RENDERER=webgl]
- *   npm run build && npm run determinism
+ * Usage: node tools/determinism-check.js [BUILD_DIR=dist-test] [TICKS=900] [RENDERER=webgl]
+ *   npm run build:test && npm run determinism
  *
  * Exits 1 on any mismatch or page error. Needs Playwright's Chromium: `npx playwright-core install chromium`.
  */
@@ -25,7 +25,7 @@ const path = require("path");
 const { chromium } = require("playwright-core");
 const { serve } = require("./static-server");
 
-const buildDir = path.resolve(process.argv[2] || "dist");
+const buildDir = path.resolve(process.argv[2] || "dist-test");
 const ticks = Number(process.argv[3] || 900);
 const renderer = process.argv[4] || "webgl";
 
@@ -138,7 +138,7 @@ function checkInPage(ticks) {
 
 (async () => {
     if (!fs.existsSync(path.join(buildDir, "index.html"))) {
-        console.error(`no index.html in ${buildDir}: run npm run build first`);
+        console.error(`no index.html in ${buildDir}: run npm run build:test first`);
         process.exit(1);
     }
     const server = await serve(buildDir);
