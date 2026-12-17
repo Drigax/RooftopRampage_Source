@@ -820,6 +820,7 @@ export class Game {
             menu.choices.forEach((choice) => { w.num(choice.hovered); w.num(choice.selected === null ? -1 : choice.selected); });
             w.num(menu.timeLeft);
             if (menu instanceof CharacterSelectMenu){
+                menu.preferred.forEach((palette) => w.num(palette));
                 menu.palettes.forEach((palette) => w.num(palette));
             }
         }
@@ -864,6 +865,7 @@ export class Game {
             });
             menu.timeLeft = r.num();
             if (menu instanceof CharacterSelectMenu){
+                menu.preferred.forEach((_, i) => { menu.preferred[i] = r.num(); });
                 menu.palettes.forEach((_, i) => { menu.palettes[i] = r.num(); });
             }
         }

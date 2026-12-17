@@ -5,8 +5,8 @@
  * WebGPU (SwiftShader) and once with ?renderer=webgl. Then checks, on WebGPU, that a mouse click and an emulated
  * gamepad (connected after load, and present from page load) each leave the title screen, and plays a two-player game
  * (keyboard and emulated gamepad): character select, level select by countdown, a lost stock, the getup attack and
- * the game's end, then the post-game menu (Character select beating Rematch, a locked character, a palette clash,
- * the loser picking the level) and a keyboard Exit to the main menu.
+ * the game's end, then the post-game menu (Character select beating Rematch, a locked character, palette clashes
+ * resolved while hovering and cycling, the loser picking the level) and a keyboard Exit to the main menu.
  *
  * Usage: node tools/smoke-test.js [BUILD_DIR=dist-test] [SHOT_DIR=smoke-shots]
  *   npm run build:test && npm run smoke
@@ -323,20 +323,31 @@ function emulateGamepad(presentAtLoad) {
         expect("character select beats rematch", m?.screen === "characterSelect" && m.choices.every((c) => c.hovered === 0)
             && m.palettes[0] === 0 && m.palettes[1] === 1, m);
 
-        /* Player 2 cannot pick the locked swordswoman. Moving onto her one-palette tile resets player 2 to palette 0,
-           which player 2 then confirms on the gunman; player 1 asks for palette 0 as well and is moved to palette 1. */
+        /* Player 1 (pad) chooses the gunman in palette 0. Player 2 (keyboard) cannot pick the locked swordswoman, asks
+           for palette 0 on her one-palette tile, and moving back onto the gunman shows the free palette 1 while keeping
+           the preference; cycling skips the taken palette, and player 2 chooses palette 1. */
+        await padPress(0);
         await holdKey("KeyD");
         await holdKey("KeyJ");
         m = await getMenu();
         await shot(name("7-character-select"));
-        expect("locked character cannot be selected", m?.choices[1].hovered === 1 && m.choices[1].selected === null, m);
+        expect("locked character cannot be selected", m?.choices[0].selected === 0 && m.choices[1].hovered === 1 && m.choices[1].selected === null, m);
+        await holdKey("KeyW");
         await holdKey("KeyA");
+        m = await getMenu();
+        expect("a palette another player chose shows the free one", m?.choices[1].hovered === 0 && m.palettes[1] === 1 && m.preferred[1] === 0, m);
+        await holdKey("KeyD");
+        m = await getMenu();
+        expect("moving off the clash shows the preferred palette again", m?.choices[1].hovered === 1 && m.palettes[1] === 0, m);
+        await holdKey("KeyA");
+        await holdKey("KeyW");
+        m = await getMenu();
+        expect("cycling skips the taken palette", m?.choices[1].hovered === 0 && m.palettes[1] === 1, m);
         await holdKey("KeyJ");
-        await padPress(0);
         m = await getMenu();
         const sessionAfterSelect = await page.evaluate(() => window.rooftopRampage.getSession());
         expect("palettes resolve without a clash", m?.screen === "levelSelect" && m.choosers[0] === 0
-            && sessionAfterSelect.players[0].palette === 1 && sessionAfterSelect.players[1].palette === 0, { menu: m, session: sessionAfterSelect });
+            && sessionAfterSelect.players[0].palette === 0 && sessionAfterSelect.players[1].palette === 1, { menu: m, session: sessionAfterSelect });
         /* Player 1 lost, so player 1 picks the level. */
         await padPress(0);
         m = await menuClosed(3000);
