@@ -1,4 +1,4 @@
-import { Sound } from "@babylonjs/core/Audio"
+import { AudioEngineV2, StaticSound } from "@babylonjs/core/AudioV2"
 import { IDisposable, Scene } from "@babylonjs/core/scene";
 import { Color3, Vector3 } from "@babylonjs/core/Maths";
 import { TransformNode, Mesh, MeshBuilder } from "@babylonjs/core/Meshes";
@@ -9,6 +9,7 @@ import { RayHelper } from "@babylonjs/core/Debug"
 import { DeviceSource, DeviceType, DualShockInput, SwitchInput, XboxInput} from "@babylonjs/core/DeviceInput";
 import { DualShockButton } from "@babylonjs/core/Gamepads/dualShockGamepad";
 import { Game } from "./game"
+import { loadSound } from "./audio"
 
 
 class AnimationStateBase {
@@ -207,15 +208,15 @@ export class Player implements IDisposable {
     private _jumpDiveKickAttackVelocityCurrent: Vector3 = new Vector3();
 
     /* Sounds */
-    //private _runSound: Sound;
-    //private _wallRunSound: Sound;
-    public static _jumpSound: Sound;
-    public static _dashSound: Sound;
-    //public static _attackSound: Sound;
-    public static _hitSound: Sound;
-    public static _gunSound: Sound;
-    public static _switchGunSound: Sound;
-    public static _dieSound: Sound;
+    //private _runSound: StaticSound | null;
+    //private _wallRunSound: StaticSound | null;
+    public static _jumpSound: StaticSound | null;
+    public static _dashSound: StaticSound | null;
+    //public static _attackSound: StaticSound | null;
+    public static _hitSound: StaticSound | null;
+    public static _gunSound: StaticSound | null;
+    public static _switchGunSound: StaticSound | null;
+    public static _dieSound: StaticSound | null;
 
     /* Observables */
     public onHealthChanged: Observable<number>  = new Observable<number>();
@@ -266,15 +267,15 @@ export class Player implements IDisposable {
         this._dead = false;
     }
 
-    public static loadSounds(scene: Scene): Promise<any>{
-        return Promise.resolve().then(() => {
-            Player._jumpSound = new Sound("jumpSound", "./Sounds/Jump.wav", scene, null, {volume: 1.0});
-            Player._hitSound = new Sound("hitSound", "./Sounds/punch_grit_wet_impact_05.wav", scene, null, {volume: 0.6});
-            Player._gunSound = new Sound("gunSound", "./Sounds/gun_revolver_pistol_shot.wav", scene, null, {volume: 0.75});
-            Player._switchGunSound = new Sound("gunSound", "./Sounds/gun_semi_auto_rifle_cock.wav", scene, null, {volume: 0.7});
-            Player._dashSound = new Sound("dashSound", "./Sounds/Dash.wav", scene, null, {volume: 1.0});
-            Player._dieSound = new Sound("dashSound", "./Sounds/DeathWail-Male.wav", scene, null, {volume: 0.7});
-        });
+    public static loadSounds(engine: AudioEngineV2): Promise<any>{
+        return Promise.all([
+            loadSound("jumpSound", "./Sounds/Jump.wav", { volume: 1.0 }, engine).then((s) => { Player._jumpSound = s; }),
+            loadSound("hitSound", "./Sounds/punch_grit_wet_impact_05.wav", { volume: 0.6 }, engine).then((s) => { Player._hitSound = s; }),
+            loadSound("gunSound", "./Sounds/gun_revolver_pistol_shot.wav", { volume: 0.75 }, engine).then((s) => { Player._gunSound = s; }),
+            loadSound("switchGunSound", "./Sounds/gun_semi_auto_rifle_cock.wav", { volume: 0.7 }, engine).then((s) => { Player._switchGunSound = s; }),
+            loadSound("dashSound", "./Sounds/Dash.wav", { volume: 1.0 }, engine).then((s) => { Player._dashSound = s; }),
+            loadSound("dieSound", "./Sounds/DeathWail-Male.wav", { volume: 0.7 }, engine).then((s) => { Player._dieSound = s; })
+        ]);
     }
 
     /* Animations */
@@ -341,7 +342,7 @@ export class Player implements IDisposable {
             this.player._canJump = false;
             this.player._canBeHit = true;
             this.player._canWallRun = false;
-            Player._switchGunSound.play();
+            Player._switchGunSound?.play();
         };
         this._switchGunAnimation.doesMovement = true;
         this._switchGunAnimation.doMovement = () => {
@@ -371,7 +372,7 @@ export class Player implements IDisposable {
             this.player._canBeHit = true;
             this.player._canWallRun = false;
             this.player._wallRanAlready = false;
-            Player._switchGunSound.play();
+            Player._switchGunSound?.play();
         };
         this._switchGunReverseAnimation.doesMovement = true;
         this._switchGunReverseAnimation.doMovement = () => {
@@ -459,7 +460,7 @@ export class Player implements IDisposable {
                     this.player._jumpSpeedCurrent *= this.player._hiJumpModifier;
                 }
             }
-            Player._jumpSound.play();
+            Player._jumpSound?.play();
         };
         this._jumpAnimation.update = () => {
             /* Allow the player to stop jumping when jump is released */
@@ -493,7 +494,7 @@ export class Player implements IDisposable {
                     this.player._jumpSpeedCurrent *= this.player._hiJumpModifier;
                 }
             }
-            Player._jumpSound.play();
+            Player._jumpSound?.play();
         };
         this._jumpGunAnimation.update = () => {
             /* Allow the player to stop jumping when jump is released */
@@ -574,7 +575,7 @@ export class Player implements IDisposable {
                 }
             }
             this.player._dashTimerElapsed = this.player._dashTimer;
-            Player._dashSound.play();
+            Player._dashSound?.play();
         }
         this._dashAnimation.update = () => {
             this._dashTimerElapsed -= this._deltaTime;
@@ -625,7 +626,7 @@ export class Player implements IDisposable {
                 }
             }
             this.player._dashTimerElapsed = this.player._dashTimer;
-            Player._dashSound.play();
+            Player._dashSound?.play();
         }
         this._dashGunAnimation.update = () => {
             this._dashTimerElapsed -= this._deltaTime;
@@ -927,7 +928,7 @@ export class Player implements IDisposable {
             this.player._canBeHit = true;
             this.player._canWallRun = false;
             this.player._jumpDiveKickAttackVelocity.rotateByQuaternionToRef(this.player._transform.rotationQuaternion, this.player._jumpDiveKickAttackVelocityCurrent);
-            Player._dashSound.play();
+            Player._dashSound?.play();
         }
         this._jumpDiveKickAttack.update = () => {
             if (this._grounded){
@@ -978,7 +979,7 @@ export class Player implements IDisposable {
             if (this._spritePlayer.cellIndex - this._shootGunAttack.from == 3){
                 if (!this._gunShotPlayed) {
                     this._gunShotPlayed = true;
-                    Player._gunSound.play();
+                    Player._gunSound?.play();
                 }
             }
         }
@@ -1022,7 +1023,7 @@ export class Player implements IDisposable {
             if (this._spritePlayer.cellIndex - this._shootGunPos45Attack.from == 3){
                 if (!this._gunShotPlayed) {
                     this._gunShotPlayed = true;
-                    Player._gunSound.play();
+                    Player._gunSound?.play();
                 }
             }
 
@@ -1069,7 +1070,7 @@ export class Player implements IDisposable {
             if (this._spritePlayer.cellIndex - this._jumpShootGunAttack.from == 3){
                 if (!this._gunShotPlayed) {
                     this._gunShotPlayed = true;
-                    Player._gunSound.play();
+                    Player._gunSound?.play();
                 }
             }
         }
@@ -1117,7 +1118,7 @@ export class Player implements IDisposable {
             if (this._spritePlayer.cellIndex - this._jumpShootGunPos45Attack.from == 3){
                 if (!this._gunShotPlayed) {
                     this._gunShotPlayed = true;
-                    Player._gunSound.play();
+                    Player._gunSound?.play();
                 }
             }
         }
@@ -1164,7 +1165,7 @@ export class Player implements IDisposable {
             if (this._spritePlayer.cellIndex - this._jumpShootGunNeg45Attack.from == 3){
                 if (!this._gunShotPlayed) {
                     this._gunShotPlayed = true;
-                    Player._gunSound.play();
+                    Player._gunSound?.play();
                 }
             }
         }
@@ -1237,7 +1238,7 @@ export class Player implements IDisposable {
             this.player._canBeHit = true;
             this.player._canWallRun = true;
             this.player._wallJumpSpeedCurrent.copyFrom(this.player._wallJumpSpeed);
-            Player._jumpSound.play();
+            Player._jumpSound?.play();
         }
         this._wallRunFlipAnimation.update = () => {
             this._wallJumpTimerElapsed -= this._deltaTime;
@@ -1273,7 +1274,7 @@ export class Player implements IDisposable {
             this.player._canTransition = false;
             this.player._canBeHit = false;
             this.player._canWallRun = false;
-            Player._hitSound.play();
+            Player._hitSound?.play();
         }
         this._hitAnimation.update = () => {
             if (this._hitTimer <= 0){
@@ -1300,7 +1301,7 @@ export class Player implements IDisposable {
             this.player._canTransition = false;
             this.player._canBeHit = false;
             this.player._canWallRun = false;
-            Player._hitSound.play();
+            Player._hitSound?.play();
         }
         this._hitGunAnimation.update = () => {
             if (this._hitTimer <= 0){
@@ -1328,7 +1329,7 @@ export class Player implements IDisposable {
             this.player._canBeHit = false;
             this.player._canWallRun = false;
             this.player._dieTimerCurrent = 0;
-            Player._dieSound.play();
+            Player._dieSound?.play();
         }
         this._dieAnimation.update = () => {
             this._dieTimerCurrent += this._deltaTime;

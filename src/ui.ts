@@ -1,7 +1,8 @@
 import { Game } from "./game"
 import { Player } from "./player"
 import { AdvancedDynamicTexture, Grid, Image, GUI3DManager, Button, Control, TextBlock, Ellipse } from "@babylonjs/gui"
-import { Sound } from "@babylonjs/core/Audio"
+import { StaticSound } from "@babylonjs/core/AudioV2"
+import { loadSound } from "./audio"
 import { DeviceType } from "@babylonjs/core/DeviceInput"
 import { Effect } from "@babylonjs/core/Materials"
 import { PostProcess } from "@babylonjs/core/PostProcesses"
@@ -14,8 +15,8 @@ export class GameUI {
 
     private _guiOverlayTexture: AdvancedDynamicTexture;
 
-    private _confirmSound: Sound;
-    private _cancelSound: Sound;
+    private _confirmSound: StaticSound | null;
+    private _cancelSound: StaticSound | null;
 
     /* Controls */
     /* start menu / main menu */
@@ -56,7 +57,7 @@ export class GameUI {
     private _creditsBackButton: Button;
 
     /* sounds */
-    private _selectSound : Sound;
+    private _selectSound : StaticSound | null = null;
 
     /* virtual joystick */
     private _touchJoystick : TouchScreenGamepad;
@@ -107,7 +108,9 @@ export class GameUI {
     }
 
     private loadSounds(){
-        this._selectSound = new Sound("MenuSelectSound", "./Sounds/8bitSlap.wav", this._game.gameScene);
+        this._game.audioReady.then(({ engine }) => loadSound("MenuSelectSound", "./Sounds/8bitSlap.wav", {}, engine)).then((sound) => {
+            this._selectSound = sound;
+        }, () => { /* Game.loadSounds reports the missing Web Audio. */ });
     }
 
     public hideGui() {
@@ -183,7 +186,7 @@ export class GameUI {
         this._onePlayerButton.color = "transparent";
         this._onePlayerButton.textBlock.color = "black";
         this._onePlayerButton.onPointerClickObservable.add(() => {
-            this._selectSound.play();
+            this._selectSound?.play();
             this._game.startOnePlayer();
         });
         this._mainMenuButtonGrid.addControl(this._onePlayerButton, 0, 2);
@@ -200,7 +203,7 @@ export class GameUI {
         this._twoPlayerButton.color = "transparent";
         this._twoPlayerButton.textBlock.color = "black";
         this._twoPlayerButton.onPointerClickObservable.add(() => {
-            this._selectSound.play();
+            this._selectSound?.play();
             this._game.startTwoPlayer();
         });
         this._mainMenuButtonGrid.addControl(this._twoPlayerButton, 1, 2);
@@ -217,7 +220,7 @@ export class GameUI {
         this._howToPlayButton.color = "transparent";
         this._howToPlayButton.textBlock.color = "black";
         this._howToPlayButton.onPointerClickObservable.add(() => {
-            this._selectSound.play();
+            this._selectSound?.play();
             this.showHowToPlayMenu();
         });
         //this._mainMenuButtonGrid.addControl(this._howToPlayButton, 2, 2);
@@ -233,7 +236,7 @@ export class GameUI {
         this._creditsButton.color = "transparent";
         this._creditsButton.textBlock.color = "black";
         this._creditsButton.onPointerClickObservable.add(() => {
-            this._selectSound.play();
+            this._selectSound?.play();
             this.showCreditsMenu();
         });
         this._mainMenuButtonGrid.addControl(this._creditsButton, 3, 2);
@@ -403,7 +406,7 @@ export class GameUI {
         this._creditsBackButton.horizontalAlignment = Image.HORIZONTAL_ALIGNMENT_LEFT;
         this._guiOverlayTexture.addControl(this._creditsBackButton);
         this._creditsBackButton.onPointerClickObservable.add((evt) => {
-            this._selectSound.play();
+            this._selectSound?.play();
             this.showMainMenu();
         });
 

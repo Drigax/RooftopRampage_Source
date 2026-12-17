@@ -1,26 +1,26 @@
 const path = require("path");
 const fs = require('fs');
 const HtmlWebpackPlugin = require('html-webpack-plugin');
-const { CleanWebpackPlugin } = require('clean-webpack-plugin');
 const CopyWebpackPlugin = require('copy-webpack-plugin');
 const appDirectory = fs.realpathSync(process.cwd());
 
-module.exports = {
+module.exports = (env, argv) => ({
     //context: __dirname,
     entry: path.resolve(appDirectory, "src/game.ts"),
     output: {
-        filename: 'js/rooftopRampage.js'
+        filename: 'js/rooftopRampage.js',
+        clean: true
     },
     resolve: {
         extensions: [".tsx", ".ts", ".js"]
     },
-    devtool: 'eval-source-map',
+    /* Production builds ship without source maps: an inline eval source map more than doubles the bundle players download. */
+    devtool: argv.mode === 'production' ? false : 'eval-source-map',
     devServer: {
         host: '0.0.0.0',
         port: 3000,
-        disableHostCheck: true,
-        contentBase: path.resolve(appDirectory, "public"),
-        publicPath: '/',
+        allowedHosts: 'all',
+        static: path.resolve(appDirectory, "public"),
         hot: true
     },
     module: {
@@ -35,17 +35,18 @@ module.exports = {
     plugins: [
         new CopyWebpackPlugin({ //uncomment for for production build.
             patterns: [
-                { from: 'public' }
+                { from: 'public', globOptions: { ignore: ['**/index.html'] } }
             ]
         }),
         new HtmlWebpackPlugin({
             inject: true,
-            template: path.resolve(appDirectory, "public/index.html")
+            template: path.resolve(appDirectory, "public/index.html"),
+            inject: 'body',
+            scriptLoading: 'blocking'
         }),
-        new CleanWebpackPlugin(),
     ],
     mode: "development",
     optimization: {
         usedExports: true,
     }
-};
+});

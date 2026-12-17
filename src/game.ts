@@ -1,4 +1,4 @@
-import { Sound } from "@babylonjs/core/Audio"
+import { AudioEngineV2, StaticSound } from "@babylonjs/core/AudioV2"
 import { FreeCamera, TargetCamera } from "@babylonjs/core/Cameras"
 import { SpriteManager } from "@babylonjs/core/Sprites"
 import { Texture } from "@babylonjs/core/Materials/Textures"
@@ -16,6 +16,7 @@ import { Player, HitEvent } from "./player";
 import { CpuPlayer } from "./cpuPlayer";
 import { GameUI } from "./ui";
 import { CubeTexture } from "@babylonjs/core/Materials/Textures/cubeTexture";
+import { createAudioEngine, loadSound } from "./audio";
 
 export class Game {
     canvas: HTMLCanvasElement;
@@ -68,8 +69,10 @@ export class Game {
     _pendingHits: HitEvent[] = [];
 
     /* Music */
-    _mainMenuMusic: Sound;
-    _battleMusic: Sound;
+    _mainMenuMusic: StaticSound | null;
+    _battleMusic: StaticSound | null;
+    /* Resolves once the audio engine exists; rejects when the browser has no Web Audio. */
+    audioReady: Promise<{ engine: AudioEngineV2, audioContext: AudioContext }>;
 
     _inspectorLoaded: boolean;
 
@@ -86,10 +89,7 @@ export class Game {
         this.canvas = canvas;
         this.resizeCanvas(this.canvas);
         let engine = new Engine(this.canvas);
-        /* index.html provides its own sound switch, so Babylon's default unmute button stays hidden. */
-        if (Engine.audioEngine) {
-            Engine.audioEngine.useCustomUnlockedButton = true;
-        }
+        this.audioReady = createAudioEngine();
         this.engine = engine;
         engine.displayLoadingUI();
 
@@ -99,7 +99,7 @@ export class Game {
         this.initializeCamera();
         this.gameUI = new GameUI(this);
 
-        this.deviceSourceManager.onAfterDeviceConnectedObservable.add((device) => {
+        this.deviceSourceManager.onDeviceConnectedObservable.add((device) => {
             if (device.deviceType != DeviceType.Mouse ) {
                 if (device.deviceType == DeviceType.Touch ){
                     if (!this._touchDeviceConnected){
@@ -240,13 +240,22 @@ export class Game {
         this.mainCamera.setTarget(this._cameraTarget);
     }
 
+    /* Without Web Audio the game runs silently. A looping sound played before the first user gesture starts once audio unlocks. */
     private loadSounds() : Promise<any> {
-        return Promise.resolve().then(() => {
-            this._mainMenuMusic = new Sound("KMelzi-StreetFighter", "./Sounds/KMelzi-StreetFighter.mp3", this.gameScene, null, {autoplay: true, loop: true, volume:0.7});
-            this._battleMusic = new Sound("NatsuFuji-HIDDEN", "./Sounds/NatsuFuji-HIDDEN.mp3", this.gameScene, null, {autoplay: false, loop: true, volume:0.7});
-            return Player.loadSounds(this.gameScene).then(() => {
-                return Promise.resolve();
+        return this.audioReady.then(({ engine }) => {
+            return Promise.all([
+                loadSound("KMelzi-StreetFighter", "./Sounds/KMelzi-StreetFighter.mp3", { loop: true, volume: 0.7 }, engine),
+                loadSound("NatsuFuji-HIDDEN", "./Sounds/NatsuFuji-HIDDEN.mp3", { loop: true, volume: 0.7 }, engine),
+                Player.loadSounds(engine)
+            ]).then(([mainMenuMusic, battleMusic]) => {
+                this._mainMenuMusic = mainMenuMusic;
+                this._battleMusic = battleMusic;
+                if (this.inMenu !== false) {
+                    this._mainMenuMusic?.play();
+                }
             });
+        }, (reason) => {
+            console.warn("Web Audio is unavailable; the game runs without sound.", reason);
         });
     }
 
@@ -348,21 +357,17 @@ export class Game {
     private startBattle(): void{
         this.restart();
         this.inMenu = false;
-        this._mainMenuMusic.stop();
-        this._mainMenuMusic.autoplay = false;
+        this._mainMenuMusic?.stop();
         this.gameUI.showBattleUi();
-        this._battleMusic.autoplay = true;
-        this._battleMusic.play();
+        this._battleMusic?.play();
     }
 
     private endBattle(): void {
         /* undo whatever temporary removal of player 2 we did */
         this.inMenu = true;
-        this._battleMusic.stop();
-        this._battleMusic.autoplay = false;
+        this._battleMusic?.stop();
         this.gameUI.showMainMenu();
-        this._mainMenuMusic.autoplay = true;
-        this._mainMenuMusic.play();
+        this._mainMenuMusic?.play();
     }
 
     public reportHit(hit: HitEvent){
@@ -385,6 +390,19 @@ export class Game {
 const canvas = document.getElementById("renderCanvas");
 var game = new Game(canvas);
 
+/* Babylon reads the keyboard from key events on the canvas, which fire only while it has focus,
+   so key events anywhere else on the page are forwarded to it and the keyboard works without clicking the game first. */
+["keydown", "keyup"].forEach((type) => {
+    window.addEventListener(type, (evt: KeyboardEvent) => {
+        if (evt.target === canvas) {
+            return;
+        }
+        const forwarded = new KeyboardEvent(type, evt);
+        Object.defineProperty(forwarded, "keyCode", { value: evt.keyCode });
+        canvas.dispatchEvent(forwarded);
+    });
+});
+
 /* Page-facing hooks for controls outside the canvas: index.html reads and sets the CRT effect
    through window.rooftopRampage and listens for "crtshaderchange" events on the canvas. */
 (window as any).rooftopRampage = {
@@ -402,38 +420,31 @@ dispatchCRTShaderChange(game.gameUI.crtShaderEffectEnabled);
 
 /* Sound: browsers keep the AudioContext suspended until a click, tap or key press on the page.
    Any such interaction starts audio unless the player muted it, and index.html listens for "soundchange" events on the canvas. */
-const audioEngine = Engine.audioEngine;
-const webAudioAvailable = !!audioEngine && audioEngine.canUseWebAudio;
+let audio: { engine: AudioEngineV2, audioContext: AudioContext } | null = null;
 let soundMuted = false;
-const isSoundEnabled = (): boolean => webAudioAvailable && !soundMuted && audioEngine.audioContext.state === "running";
+const isSoundEnabled = (): boolean => !!audio && !soundMuted && audio.engine.state === "running";
 const dispatchSoundChange = () => {
     canvas.dispatchEvent(new CustomEvent("soundchange", { detail: { enabled: isSoundEnabled() } }));
 };
-/* Resumes the context directly: a refused AudioEngine.unlock() call blocks later unlock() calls until it settles. */
 const resumeAudio = () => {
-    if (webAudioAvailable && audioEngine.audioContext.state !== "running") {
-        audioEngine.audioContext.resume();
+    if (audio && audio.audioContext.state !== "running") {
+        audio.audioContext.resume();
     }
 };
 const setSoundEnabled = (enabled: boolean): void => {
-    if (!webAudioAvailable) {
+    if (!audio) {
         return;
     }
     soundMuted = !enabled;
-    audioEngine.setGlobalVolume(enabled ? 1 : 0);
+    audio.engine.volume = enabled ? 1 : 0;
     if (enabled) {
         resumeAudio();
     }
     dispatchSoundChange();
 };
-if (webAudioAvailable) {
-    audioEngine.audioContext.addEventListener("statechange", () => {
-        if (audioEngine.audioContext.state === "running") {
-            /* Babylon starts sounds that were waiting for the user gesture once it sees the engine unlocked. */
-            audioEngine.unlock();
-        }
-        dispatchSoundChange();
-    });
+game.audioReady.then((ready) => {
+    audio = ready;
+    audio.audioContext.addEventListener("statechange", dispatchSoundChange);
     const resumeOnInteraction = () => {
         if (!soundMuted) {
             resumeAudio();
@@ -443,5 +454,6 @@ if (webAudioAvailable) {
     ["pointerdown", "pointerup", "touchend", "keydown"].forEach((type) => {
         document.addEventListener(type, resumeOnInteraction, true);
     });
-}
+    dispatchSoundChange();
+}, () => { /* loadSounds reports the missing Web Audio. */ });
 dispatchSoundChange();
