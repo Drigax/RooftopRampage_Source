@@ -179,6 +179,11 @@ function emulateGamepad(presentAtLoad) {
         }
         /* Let the match intro settle so the play check measures player movement. */
         await page.waitForTimeout(2000);
+        /* Both fighters are drawn: each sprite visible and standing on its player's simulation position. */
+        const views = await page.evaluate(() => ({ views: window.rooftopRampage.debug.getPlayerViews(), state: window.rooftopRampage.getMatchState() }));
+        const drawn = views.views.length === 2 && views.views.every((v, i) => v.visible && Math.abs(v.x - views.state.players[i].x) < 0.001);
+        console.log(`${scenario}, fighters drawn: ${drawn ? "ok" : "FAILED"} ${JSON.stringify(views.views.map((v) => ({ visible: v.visible, x: v.x, y: v.y })))}`);
+        if (!drawn) fail(`fighters: expected both sprites visible at their players' positions, got ${JSON.stringify(views)}`);
         const match = await shot(name("3-match"));
 
         for (let round = 0; round < 3; round++) {

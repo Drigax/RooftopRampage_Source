@@ -138,7 +138,6 @@ export class Player implements IDisposable {
     /* Simulation position; the transform node only places the sprite. */
     private _position: Vector3 = new Vector3();
     private _transform: TransformNode;
-    private _spritePlayerTransform: TransformNode;
     private _spritePlayerOffset: Vector3 = new Vector3(0, 0.5, 0);
 
     /* input variables */
@@ -1462,17 +1461,13 @@ export class Player implements IDisposable {
     }
 
     private _setupSpritePlayer(): void{
-        this._spritePlayerTransform = new TransformNode(this.getName() + "_SpritePlayer", this._scene);
-        this._spritePlayerTransform.setParent(this._transform);
-        this._spritePlayerTransform.position.copyFrom(this._spritePlayerOffset);
         const spriteManager = Player.paletteSpriteManagers[this._palette] || Player.paletteSpriteManagers[0];
         this._spritePlayer = new Sprite("Player_" + this._playerIndex + "_CharacterSprite", spriteManager);
 
         this._renderObservers.push(this._scene.onBeforeRenderObservable.add(() => {
-            this._position.copyFrom(this._position);
-            this._transform.computeWorldMatrix();
-            this._spritePlayerTransform.computeWorldMatrix();
-            this._spritePlayer.position.copyFrom(this._spritePlayerTransform.absolutePosition);
+            /* The sprite stands at the simulation position plus its offset; the transform follows for anything parented to it. */
+            this._transform.position.copyFrom(this._position);
+            this._spritePlayer.position.copyFrom(this._position).addInPlace(this._spritePlayerOffset);
             this._spritePlayer.cellIndex = this._animFrame;
             this._spritePlayer.invertU = this._flipped;
         }));
@@ -2140,6 +2135,13 @@ export class Player implements IDisposable {
         const spriteManager = Player.paletteSpriteManagers[palette] || Player.paletteSpriteManagers[0];
         this._spritePlayer = new Sprite("Player_" + this._playerIndex + "_CharacterSprite", spriteManager);
         this._spritePlayer.isVisible = visible;
+    }
+
+    /* The sprite as drawn: visibility, world position, frame, palette, and how many sprites its manager holds. */
+    public getViewState() {
+        const s = this._spritePlayer;
+        return { visible: s.isVisible, x: s.position.x, y: s.position.y, z: s.position.z, cell: s.cellIndex, palette: this._palette,
+            managerSprites: s.manager.sprites.length, managerSpriteVisible: s.manager.sprites.indexOf(s) >= 0, size: s.width + "x" + s.height };
     }
 
     /* Shows or hides the player's sprite. Presentation only. */

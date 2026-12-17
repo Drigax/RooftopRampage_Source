@@ -986,6 +986,8 @@ createRenderEngine(canvas).then((engine) => {
             beginSession: (humanCount: number, seed: number): void => game.beginSession(humanCount, seed),
             /* The session's phase name: None, CharacterSelect, LevelSelect, Battle, PostGame or Ended. */
             getPhase: (): string => SessionPhase[game.phase],
+            /* Each player's sprite as drawn; tools/smoke-test.js checks that fighters are on screen. */
+            getPlayerViews: () => game.players.map((player) => player.getViewState()),
             /* Records every session started from now on; getRecording returns the current one; replay plays one
                back paused and returns the hash after each tick. */
             setRecordSessions: (record: boolean): void => { game.recordSessions = record; },
