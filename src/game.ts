@@ -13,7 +13,8 @@ import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
 import { Scene } from "@babylonjs/core/scene";
 import "@babylonjs/loaders/glTF"
 //import "@babylonjs/inspector" // uncomment to enable inspector.
-import { Player, HitEvent } from "./player";
+import { Player, HitEvent, PlayerInput } from "./player";
+import { SimWriter, SimReader, hashBytes } from "./simState";
 import { CpuPlayer } from "./cpuPlayer";
 import { GameUI } from "./ui";
 import { Session } from "./session";
@@ -44,6 +45,16 @@ export class Game {
     /* Game end: a player losing their last stock starts GAME_END_DELAY (seconds; 0 is idle), after which the post-game menu opens. */
     static readonly GAME_END_DELAY = 1.5;
     _gameEndTimer = 0;
+    /* Real time not yet simulated, in seconds; the simulation runs in fixed Player.TICK steps. */
+    _accumulator = 0;
+    /* At most this many ticks run per rendered frame, so a stall does not make the game race to catch up. */
+    static readonly MAX_TICKS_PER_FRAME = 8;
+    /* While set, the render loop runs no simulation ticks; a test or the netcode steps them. */
+    simPaused = false;
+    /* Simulation ticks since the current game started. */
+    simTick = 0;
+    /* State of the simulation's random number generator (mulberry32); the CPU player draws from it. */
+    rngState = 1;
     /* The session menu on screen, otherwise null: character select, then level select, then the game; the
        post-game menu after it. */
     menu: CharacterSelectMenu | LevelSelectMenu | PostGameMenu | null = null;
@@ -140,7 +151,15 @@ export class Game {
 
         this.gameScene.onBeforeRenderObservable.add(() => {
             this.pollTitleScreenGamepads();
-            this.updateGameEnd(this.engine.getDeltaTime() / 1000);
+            const elapsed = this.engine.getDeltaTime() / 1000;
+            this._accumulator = Math.min(this._accumulator + elapsed, Player.TICK * Game.MAX_TICKS_PER_FRAME);
+            while (!this.simPaused && this._accumulator >= Player.TICK) {
+                this._accumulator -= Player.TICK;
+                this.stepSimulation();
+            }
+            if (this.menu && this._gameEndTimer <= 0) {
+                this.updateMenu(elapsed);
+            }
         });
 
         this.gameScene.onBeforeRenderObservable.add(() => {
@@ -172,9 +191,6 @@ export class Game {
         promises.push(this.initializeBackground());
         promises.push(this.loadCharacterAssets());
 
-        gameScene.onBeforeRenderObservable.add(() =>{
-            this._resolveHitEvents(); /* we do this before the players' next update in order to eliminate port priority for hit resolution. */
-        })
 
         /* setup game to run the game scene every render loop */
         engine.runRenderLoop(function () {
@@ -398,6 +414,9 @@ export class Game {
     private restart(): void {
         console.log("Restarting game!");
         this._gameEndTimer = 0;
+        this.simTick = 0;
+        /* Each game of a session gets its own seed, the same on every machine. */
+        this.rngState = 1 + (this.session ? this.session.gamesPlayed : 0);
         this.menu = null;
         this.players.forEach((player) => {
             player.dispose();
@@ -432,16 +451,71 @@ export class Game {
         });
     }
 
-    /* Runs the game end timer, then whichever session menu is open. */
-    private updateGameEnd(elapsed: number): void {
+    /* One simulation tick: hits reported last tick resolve before any player moves, so neither player has port
+       priority; then every player steps, then the game end timer. */
+    public stepSimulation(inputs?: PlayerInput[]): void {
+        this._resolveHitEvents();
+        this.players.forEach((player, i) => player.step(inputs ? inputs[i] : undefined));
+        this.simTick++;
         if (this._gameEndTimer > 0){
-            this._gameEndTimer -= elapsed;
+            this._gameEndTimer -= Player.TICK;
             if (this._gameEndTimer <= 0){
                 this.endGame();
             }
-        } else if (this.menu){
-            this.updateMenu(elapsed);
         }
+    }
+
+    /* The simulation state of the game in progress: tick, random state, game end timer, pending hits and players. */
+    public serialize(): Uint8Array {
+        const w = new SimWriter();
+        w.num(this.simTick);
+        w.num(this.rngState);
+        w.num(this._gameEndTimer);
+        w.num(this._pendingHits.length);
+        this._pendingHits.forEach((hit) => {
+            w.num(hit.hitPlayer.getIndex());
+            w.num(hit.hurtPlayer.getIndex());
+            w.num(hit.hitPlayer.attackTable().indexOf(hit.attack));
+            w.num(hit.launchVector.x); w.num(hit.launchVector.y); w.num(hit.launchVector.z);
+        });
+        this.players.forEach((player) => player.writeState(w));
+        return w.bytes();
+    }
+
+    /* Restores a state from serialize, taken in this game with the same players. */
+    public deserialize(bytes: Uint8Array): void {
+        const r = new SimReader(bytes);
+        this.simTick = r.num();
+        this.rngState = r.num();
+        this._gameEndTimer = r.num();
+        const hits = r.num();
+        this._pendingHits = [];
+        for (let i = 0; i < hits; i++) {
+            const hitPlayer = this.players[r.num()];
+            const hurtPlayer = this.players[r.num()];
+            const attack = hitPlayer.attackTable()[r.num()];
+            this._pendingHits.push(<HitEvent>{ hitPlayer, hurtPlayer, attack, launchVector: new Vector3(r.num(), r.num(), r.num()) });
+        }
+        this.players.forEach((player) => {
+            player.readState(r);
+            this.gameUI.setPlayerStocks(player.getIndex(), player.getStocks());
+        });
+        if (!r.done()) {
+            throw new Error("Snapshot does not match this game's players");
+        }
+    }
+
+    /* A 32-bit hash of the simulation state. */
+    public hash(): number {
+        return hashBytes(this.serialize());
+    }
+
+    /* The simulation's next random number in [0, 1). */
+    public random(): number {
+        let t = (this.rngState = (this.rngState + 0x6D2B79F5) | 0);
+        t = Math.imul(t ^ (t >>> 15), t | 1);
+        t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     }
 
     private isCpu(index: number): boolean {
@@ -667,7 +741,7 @@ createRenderEngine(canvas).then((engine) => {
                 stocks: player.getStocks(),
                 health: player.getHealth(),
                 dead: player.isDead(),
-                x: player.getTransform().position.x
+                x: player.getPosition().x
             })),
             showingResult: game.menu instanceof PostGameMenu
         }),
@@ -679,7 +753,16 @@ createRenderEngine(canvas).then((engine) => {
         /* Test controls for tools/smoke-test.js: knock a player out, or place one on the stage. */
         debug: {
             knockOut: (index: number): void => game.players[index]?.knockOut(),
-            placePlayer: (index: number, x: number): void => game.players[index]?.placeAt(x)
+            placePlayer: (index: number, x: number): void => game.players[index]?.placeAt(x),
+            /* Stops or restarts the real-time simulation loop, so a test can step ticks itself. */
+            setSimPaused: (paused: boolean): void => { game.simPaused = paused; },
+            /* Steps one tick; INPUTS, when given, holds each player's input frame ({x, y, buttons}) in place of its device. */
+            stepSim: (inputs?: PlayerInput[]): void => game.stepSimulation(inputs),
+            /* The simulation state as a byte array, its restore, and its hash. */
+            saveSim: (): number[] => Array.from(game.serialize()),
+            loadSim: (bytes: number[]): void => game.deserialize(new Uint8Array(bytes)),
+            hashSim: (): number => game.hash(),
+            getSimTick: (): number => game.simTick
         }
     };
     const dispatchCRTShaderChange = (enabled: boolean) => {

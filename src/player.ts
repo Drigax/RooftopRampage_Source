@@ -5,12 +5,11 @@ import { Color3, Vector3 } from "@babylonjs/core/Maths";
 import { TransformNode, Mesh, MeshBuilder } from "@babylonjs/core/Meshes";
 import { Observable } from "@babylonjs/core/Misc"
 import { Sprite, SpriteManager } from "@babylonjs/core/Sprites"
-import { Ray } from "@babylonjs/core/Culling"
-import { RayHelper } from "@babylonjs/core/Debug"
 import { DeviceSource, DeviceType, DualShockInput, SwitchInput, XboxInput} from "@babylonjs/core/DeviceInput";
 import { DualShockButton } from "@babylonjs/core/Gamepads/dualShockGamepad";
 import { Game } from "./game"
 import { loadSound } from "./audio"
+import { SimReader, SimWriter } from "./simState";
 import { PALETTE_COLORS } from "./effects"
 
 
@@ -29,11 +28,12 @@ class AnimationStateBase {
     stop () {};
     doesMovement: boolean;
     doMovement() {};
+    /* Starts this animation on the player's simulated animator; the sprite only displays the frame. */
     public playAnimation () {
         if (this.reverse) {
-            this.spritePlayer.playAnimation(this.to, this.from, this.loop, this.speed, this.onAnimationEnd);
+            this.player.playSimAnimation(this.to, this.from, this.loop, this.speed, this.onAnimationEnd);
         } else {
-            this.spritePlayer.playAnimation(this.from, this.to, this.loop, this.speed, this.onAnimationEnd);
+            this.player.playSimAnimation(this.from, this.to, this.loop, this.speed, this.onAnimationEnd);
         }
     }
 }
@@ -58,6 +58,59 @@ export class Attack extends AnimationState {
     playersHit: Player[] = []; /* players this use has hit, for hitsOncePerUse; the attack's start clears it */
 }
 
+/* Buttons in an input frame. */
+export enum InputButton {
+    Jump = 1,
+    Dash = 2,
+    Light = 4,
+    Heavy = 8,
+    SwitchGun = 16
+}
+
+/* One player's input for one tick: stick axes as integers in [-127, 127] (right and up positive) and button bits. */
+export interface PlayerInput {
+    x: number;
+    y: number;
+    buttons: number;
+}
+
+export function encodeInput(x: number, y: number, jump: boolean, dash: boolean, light: boolean, heavy: boolean, switchGun: boolean): PlayerInput {
+    const axis = (v: number) => Math.max(-127, Math.min(127, Math.round(v * 127)));
+    return {
+        x: axis(x),
+        y: axis(y),
+        buttons: (jump ? InputButton.Jump : 0) | (dash ? InputButton.Dash : 0) | (light ? InputButton.Light : 0)
+            | (heavy ? InputButton.Heavy : 0) | (switchGun ? InputButton.SwitchGun : 0)
+    };
+}
+
+/* Where a segment from (OX, OY) along (DX, DY) first enters the box [MINX, MAXX] x [MINY, MAXY], as a fraction of the
+   segment, or null when it misses. A segment starting inside the box enters at 0. */
+export function segmentBoxEntry(ox: number, oy: number, dx: number, dy: number, minX: number, minY: number, maxX: number, maxY: number): number | null {
+    let tMin = 0;
+    let tMax = 1;
+    const axes: [number, number, number, number][] = [[ox, dx, minX, maxX], [oy, dy, minY, maxY]];
+    for (const [o, d, lo, hi] of axes) {
+        if (d === 0) {
+            if (o < lo || o > hi) {
+                return null;
+            }
+        } else {
+            let t1 = (lo - o) / d;
+            let t2 = (hi - o) / d;
+            if (t1 > t2) {
+                const swap = t1; t1 = t2; t2 = swap;
+            }
+            tMin = Math.max(tMin, t1);
+            tMax = Math.min(tMax, t2);
+            if (tMin > tMax) {
+                return null;
+            }
+        }
+    }
+    return tMin;
+}
+
 export class HitEvent {
     hitPlayer: Player;
     hurtPlayer: Player;
@@ -69,13 +122,19 @@ export class Player implements IDisposable {
     protected _game: Game;
     protected _scene: Scene;
     protected _playerIndex: number;
-    protected _deltaTime: number; /* The time since the last frame, in seconds */
-    private _maxDeltaTime: number = 0.0250; /* the max time we want to ever pass between two logical frames */
+    /* Seconds per simulation tick: every step advances the player by exactly one fixed tick. */
+    protected _deltaTime: number = Player.TICK;
+    public static readonly TICK = 1 / 60;
+    /* Set while a rollback re-simulates past ticks, so sounds and effects play once. */
+    public static presentationMuted = false;
+    private _initialized = false;
 
     /* The gunman's sprite sheets, indexed by palette. */
     public static paletteSpriteManagers: SpriteManager[] = [];
     protected _palette: number;
 
+    /* Simulation position; the transform node only places the sprite. */
+    private _position: Vector3 = new Vector3();
     private _transform: TransformNode;
     private _spritePlayerTransform: TransformNode;
     private _spritePlayerOffset: Vector3 = new Vector3(0, 0.5, 0);
@@ -180,6 +239,16 @@ export class Player implements IDisposable {
 
     /* Animation variables */
     private _spritePlayer: Sprite;
+    /* Simulated sprite animator, stepping frames by the same rules as Babylon's Sprite.playAnimation. */
+    private _animFrame = 0;
+    private _animFrom = 0;
+    private _animTo = 0;
+    private _animDirection = 1;
+    private _animLoop = false;
+    private _animDelay = 1;
+    private _animTime = 0;
+    private _animPlaying = false;
+    private _animOnEnd: (() => void) | null = null;
 
     protected _idleAnimation: AnimationState = new AnimationState();
     protected _runAnimation: AnimationState = new AnimationState();
@@ -256,19 +325,13 @@ export class Player implements IDisposable {
             if (this._disposed) {
                 return;
             }
-            this._renderObservers.push(this._scene.onBeforeRenderObservable.add(() => {
-                if (this._currentAnimation){
-                    this._currentAnimation.update();
-                }
-                this._onBeforeRender();
-            }));
+            this._initialized = true;
         });
     }
 
     private _init(): Promise<any> {
         const promises: Promise<any>[] = []
         this._transform = new TransformNode(this.getName(), this._scene);
-        this._transform.rotate(Vector3.Up(), 2*Math.PI); /* manually rotate the player so we use TransformNode.rotationQuaternion instead of TranformNode.rotation */
 
         this._setupColliders()
         promises.push(this._setupAnimations());
@@ -285,8 +348,7 @@ export class Player implements IDisposable {
     public reset(startPosition: Vector3 = Vector3.Zero()) {
         this._changeAnimationState(this._idleAnimation);
         this._gunDrawn = false;
-        this._transform.position.copyFrom(this._game.getSpawnPosition(this._playerIndex));
-        this._transform.computeWorldMatrix();
+        this._position.copyFrom(this._game.getSpawnPosition(this._playerIndex));
         /* this._ammo = this._maxAmmo */
         this._setHealth(this._maxHealth);
         this._dead = false;
@@ -367,7 +429,7 @@ export class Player implements IDisposable {
             this.player._canJump = false;
             this.player._canBeHit = true;
             this.player._canWallRun = false;
-            Player._switchGunSound?.play();
+            Player._playSound(Player._switchGunSound);
         };
         this._switchGunAnimation.doesMovement = true;
         this._switchGunAnimation.doMovement = () => {
@@ -397,7 +459,7 @@ export class Player implements IDisposable {
             this.player._canBeHit = true;
             this.player._canWallRun = false;
             this.player._wallRanAlready = false;
-            Player._switchGunSound?.play();
+            Player._playSound(Player._switchGunSound);
         };
         this._switchGunReverseAnimation.doesMovement = true;
         this._switchGunReverseAnimation.doMovement = () => {
@@ -485,7 +547,7 @@ export class Player implements IDisposable {
                     this.player._jumpSpeedCurrent *= this.player._hiJumpModifier;
                 }
             }
-            Player._jumpSound?.play();
+            Player._playSound(Player._jumpSound);
         };
         this._jumpAnimation.update = () => {
             /* Allow the player to stop jumping when jump is released */
@@ -519,7 +581,7 @@ export class Player implements IDisposable {
                     this.player._jumpSpeedCurrent *= this.player._hiJumpModifier;
                 }
             }
-            Player._jumpSound?.play();
+            Player._playSound(Player._jumpSound);
         };
         this._jumpGunAnimation.update = () => {
             /* Allow the player to stop jumping when jump is released */
@@ -600,7 +662,7 @@ export class Player implements IDisposable {
                 }
             }
             this.player._dashTimerElapsed = this.player._dashTimer;
-            Player._dashSound?.play();
+            Player._playSound(Player._dashSound);
         }
         this._dashAnimation.update = () => {
             this._dashTimerElapsed -= this._deltaTime;
@@ -616,7 +678,7 @@ export class Player implements IDisposable {
         this._dashAnimation.doMovement = () => {
             this._velocity.copyFromFloats(1, 0, 0);
             this._velocity.scaleInPlace(this._dashDirection * this._dashSpeed);
-            this._transform.position.addInPlace(this._velocity.scale(this._deltaTime));
+            this._position.addInPlace(this._velocity.scale(this._deltaTime));
         }
         this._dashAnimation.stop = () => {
             this._dashCooldownTimerElapsed = this._dashCooldownTimer;
@@ -651,7 +713,7 @@ export class Player implements IDisposable {
                 }
             }
             this.player._dashTimerElapsed = this.player._dashTimer;
-            Player._dashSound?.play();
+            Player._playSound(Player._dashSound);
         }
         this._dashGunAnimation.update = () => {
             this._dashTimerElapsed -= this._deltaTime;
@@ -667,7 +729,7 @@ export class Player implements IDisposable {
         this._dashGunAnimation.doMovement = () => {
             this._velocity.copyFromFloats(1, 0, 0);
             this._velocity.scaleInPlace(this._dashDirection * this._dashSpeed);
-            this._transform.position.addInPlace(this._velocity.scale(this._deltaTime));
+            this._position.addInPlace(this._velocity.scale(this._deltaTime));
         }
         this._dashGunAnimation.stop = () => {
             this._dashCooldownTimerElapsed = this._dashCooldownTimer;
@@ -805,7 +867,7 @@ export class Player implements IDisposable {
             this.player._canTransition = false;
             this.player._canBeHit = true;
             this.player._canWallRun = false;
-            this.player._lightFinisherAttackVelocity.rotateByQuaternionToRef(this.player._transform.rotationQuaternion, this.player._lightFinisherAttackVelocityCurrent);
+            this.player._faced(this.player._lightFinisherAttackVelocity, this.player._lightFinisherAttackVelocityCurrent);
             this.player._velocity.copyFrom(this.player._lightFinisherAttackVelocityCurrent);
         }
         this._lightFinisherAttack.update = () => {
@@ -952,8 +1014,8 @@ export class Player implements IDisposable {
             this.player._canTransition = false;
             this.player._canBeHit = true;
             this.player._canWallRun = false;
-            this.player._jumpDiveKickAttackVelocity.rotateByQuaternionToRef(this.player._transform.rotationQuaternion, this.player._jumpDiveKickAttackVelocityCurrent);
-            Player._dashSound?.play();
+            this.player._faced(this.player._jumpDiveKickAttackVelocity, this.player._jumpDiveKickAttackVelocityCurrent);
+            Player._playSound(Player._dashSound);
         }
         this._jumpDiveKickAttack.update = () => {
             if (this._grounded){
@@ -968,7 +1030,7 @@ export class Player implements IDisposable {
         this._jumpDiveKickAttack.doesMovement = true;
         this._jumpDiveKickAttack.doMovement = () => {
             /* move the player diagonally down/forward */
-            this._transform.position.addInPlace(this._jumpDiveKickAttackVelocityCurrent.scale(this._deltaTime));
+            this._position.addInPlace(this._jumpDiveKickAttackVelocityCurrent.scale(this._deltaTime));
         }
         this._jumpDiveKickAttack.hitCastOffsets = [new Vector3(0, 0.5, 0)];
         this._jumpDiveKickAttack.hitCastVectors = [new Vector3(0.5, -0.5, 0)];
@@ -1001,10 +1063,10 @@ export class Player implements IDisposable {
         }
         this._shootGunAttack.update = () => {
             /* if current frame is active frame, make bullet projectile particle */
-            if (this._spritePlayer.cellIndex - this._shootGunAttack.from == 3){
+            if (this._animFrame - this._shootGunAttack.from == 3){
                 if (!this._gunShotPlayed) {
                     this._gunShotPlayed = true;
-                    Player._gunSound?.play();
+                    Player._playSound(Player._gunSound);
                 }
             }
         }
@@ -1045,10 +1107,10 @@ export class Player implements IDisposable {
         }
         this._shootGunPos45Attack.update = () => {
             /* if current frame is active frame, make bullet projectile particle */
-            if (this._spritePlayer.cellIndex - this._shootGunPos45Attack.from == 3){
+            if (this._animFrame - this._shootGunPos45Attack.from == 3){
                 if (!this._gunShotPlayed) {
                     this._gunShotPlayed = true;
-                    Player._gunSound?.play();
+                    Player._playSound(Player._gunSound);
                 }
             }
 
@@ -1092,10 +1154,10 @@ export class Player implements IDisposable {
                 this._changeAnimationState(this._idleAnimation);
                 return;
             }
-            if (this._spritePlayer.cellIndex - this._jumpShootGunAttack.from == 3){
+            if (this._animFrame - this._jumpShootGunAttack.from == 3){
                 if (!this._gunShotPlayed) {
                     this._gunShotPlayed = true;
-                    Player._gunSound?.play();
+                    Player._playSound(Player._gunSound);
                 }
             }
         }
@@ -1140,10 +1202,10 @@ export class Player implements IDisposable {
                 this._changeAnimationState(this._idleAnimation);
                 return;
             }
-            if (this._spritePlayer.cellIndex - this._jumpShootGunPos45Attack.from == 3){
+            if (this._animFrame - this._jumpShootGunPos45Attack.from == 3){
                 if (!this._gunShotPlayed) {
                     this._gunShotPlayed = true;
-                    Player._gunSound?.play();
+                    Player._playSound(Player._gunSound);
                 }
             }
         }
@@ -1187,10 +1249,10 @@ export class Player implements IDisposable {
                 this._changeAnimationState(this._idleAnimation);
                 return;
             }
-            if (this._spritePlayer.cellIndex - this._jumpShootGunNeg45Attack.from == 3){
+            if (this._animFrame - this._jumpShootGunNeg45Attack.from == 3){
                 if (!this._gunShotPlayed) {
                     this._gunShotPlayed = true;
-                    Player._gunSound?.play();
+                    Player._playSound(Player._gunSound);
                 }
             }
         }
@@ -1242,7 +1304,7 @@ export class Player implements IDisposable {
         this._wallRunAnimation.doesMovement = true;
         this._wallRunAnimation.doMovement = () => {
             this._velocity.copyFromFloats(0, this._wallRunSpeedCurrent, 0);
-            this._transform.position.addInPlace(this._velocity.scale(this._deltaTime));
+            this._position.addInPlace(this._velocity.scale(this._deltaTime));
         }
         this._wallRunAnimation.stop = function () {
             this.player._wallRunSpeedCurrent = 0;
@@ -1263,7 +1325,7 @@ export class Player implements IDisposable {
             this.player._canBeHit = true;
             this.player._canWallRun = true;
             this.player._wallJumpSpeedCurrent.copyFrom(this.player._wallJumpSpeed);
-            Player._jumpSound?.play();
+            Player._playSound(Player._jumpSound);
         }
         this._wallRunFlipAnimation.update = () => {
             this._wallJumpTimerElapsed -= this._deltaTime;
@@ -1276,7 +1338,7 @@ export class Player implements IDisposable {
         this._wallRunFlipAnimation.doesMovement = true;
         this._wallRunFlipAnimation.doMovement = () => {
             this._velocity.copyFromFloats(this._flipped ? this._wallJumpSpeedCurrent.x : -this._wallJumpSpeedCurrent.x, this._wallJumpSpeedCurrent.y, this._wallJumpSpeedCurrent.z);
-            this._transform.position.addInPlace(this._velocity.scale(this._deltaTime));
+            this._position.addInPlace(this._velocity.scale(this._deltaTime));
         }
         this._wallRunFlipAnimation.onAnimationEnd = () => {
             this._changeAnimationState(this._fallAnimation);
@@ -1299,7 +1361,7 @@ export class Player implements IDisposable {
             this.player._canTransition = false;
             this.player._canBeHit = false;
             this.player._canWallRun = false;
-            Player._hitSound?.play();
+            Player._playSound(Player._hitSound);
         }
         this._hitAnimation.update = () => {
             if (this._hitTimer <= 0){
@@ -1309,7 +1371,7 @@ export class Player implements IDisposable {
         this._hitAnimation.doesMovement = true;
         this._hitAnimation.doMovement = () => {
             this._velocity.copyFrom(this._knockbackDirection);
-            this._transform.position.addInPlace(this._velocity.scale(this._deltaTime));
+            this._position.addInPlace(this._velocity.scale(this._deltaTime));
         }
 
         this._hitGunAnimation.player = this;
@@ -1326,7 +1388,7 @@ export class Player implements IDisposable {
             this.player._canTransition = false;
             this.player._canBeHit = false;
             this.player._canWallRun = false;
-            Player._hitSound?.play();
+            Player._playSound(Player._hitSound);
         }
         this._hitGunAnimation.update = () => {
             if (this._hitTimer <= 0){
@@ -1336,7 +1398,7 @@ export class Player implements IDisposable {
         this._hitGunAnimation.doesMovement = true;
         this._hitGunAnimation.doMovement = () => {
             this._velocity.copyFrom(this._knockbackDirection);
-            this._transform.position.addInPlace(this._velocity.scale(this._deltaTime));
+            this._position.addInPlace(this._velocity.scale(this._deltaTime));
         }
 
         this._dieAnimation.player = this;
@@ -1354,7 +1416,7 @@ export class Player implements IDisposable {
             this.player._canBeHit = false;
             this.player._canWallRun = false;
             this.player._dieTimerCurrent = 0;
-            Player._dieSound?.play();
+            Player._playSound(Player._dieSound);
         }
         this._dieAnimation.update = () => {
             this._dieTimerCurrent += this._deltaTime;
@@ -1378,7 +1440,9 @@ export class Player implements IDisposable {
             this._canBeHit = false;
             this._canWallRun = false;
             this._faceOpponent();
-            this._game.effects.getupBurst(this._transform.position, this._flipped, PALETTE_COLORS[this._palette] || PALETTE_COLORS[0]);
+            if (!Player.presentationMuted) {
+                this._game.effects.getupBurst(this._position, this._flipped, PALETTE_COLORS[this._palette] || PALETTE_COLORS[0]);
+            }
         };
         this._getupAttack.onAnimationEnd = () => {
             this._changeAnimationState(this._idleAnimation);
@@ -1408,31 +1472,110 @@ export class Player implements IDisposable {
         this._spritePlayer = new Sprite("Player_" + this._playerIndex + "_CharacterSprite", spriteManager);
 
         this._renderObservers.push(this._scene.onBeforeRenderObservable.add(() => {
+            this._position.copyFrom(this._position);
+            this._transform.computeWorldMatrix();
             this._spritePlayerTransform.computeWorldMatrix();
             this._spritePlayer.position.copyFrom(this._spritePlayerTransform.absolutePosition);
+            this._spritePlayer.cellIndex = this._animFrame;
+            this._spritePlayer.invertU = this._flipped;
         }));
     }
 
-    /* Frame Update */
-    private _onBeforeRender() {
-        this._deltaTime = Math.min(this._scene.getEngine().getDeltaTime()/1000, this._maxDeltaTime);
-        this._updateInput();
+    /* Advances the player by one simulation tick. INPUT, when given, replaces reading the player's own device. */
+    public step(input?: PlayerInput) {
+        if (!this._initialized) {
+            return;
+        }
+        if (this._currentAnimation){
+            this._currentAnimation.update();
+        }
+        if (input) {
+            this._applyInput(input);
+        } else {
+            this._updateInput();
+        }
         if (this._enabled){
             this._checkColliders();
             this._updateTimers();
             this._doStateTransition();
             this._doMovement();
         }
+        this._advanceAnimation(Player.TICK * 1000);
     }
 
+    /* Starts an animation from FROM to TO (TO below FROM plays backwards), DELAY ms per frame, calling ON_END when a
+       non-looping animation passes its last frame. */
+    public playSimAnimation(from: number, to: number, loop: boolean, delay: number, onEnd: () => void): void {
+        this._animLoop = loop;
+        this._animDelay = delay || 1;
+        this._animPlaying = true;
+        this._animOnEnd = onEnd;
+        if (from < to) {
+            this._animDirection = 1;
+            this._animFrom = from;
+            this._animTo = to;
+        } else {
+            this._animDirection = -1;
+            this._animFrom = to;
+            this._animTo = from;
+        }
+        this._animFrame = from;
+        this._animTime = 0;
+    }
+
+    private _advanceAnimation(elapsedMs: number): void {
+        if (!this._animPlaying) {
+            return;
+        }
+        this._animTime += elapsedMs;
+        if (this._animTime > this._animDelay) {
+            this._animTime = this._animTime % this._animDelay;
+            this._animFrame += this._animDirection;
+            if ((this._animDirection > 0 && this._animFrame > this._animTo) || (this._animDirection < 0 && this._animFrame < this._animFrom)) {
+                if (this._animLoop) {
+                    this._animFrame = this._animDirection > 0 ? this._animFrom : this._animTo;
+                } else {
+                    this._animFrame = this._animDirection > 0 ? this._animTo : this._animFrom;
+                    this._animPlaying = false;
+                    if (this._animOnEnd) {
+                        this._animOnEnd();
+                    }
+                }
+            }
+        }
+    }
+
+    /* Plays a sound unless a rollback is re-simulating. */
+    public static _playSound(sound: StaticSound | null): void {
+        if (!Player.presentationMuted) {
+            sound?.play();
+        }
+    }
+
+    /* Turns the player around. Facing is a sign on X offsets, so no rotation enters the simulation. */
     private _flip() {
         this._flipped = !this._flipped;
+    }
 
-        /* rotate 180deg about the Y-axis to flip character orientation for locomotion computations and collider orientation */
-        this._transform.rotate(Vector3.Up(), Math.PI);
+    /* Writes V turned to the player's facing into OUT. */
+    private _faced(v: Vector3, out: Vector3): Vector3 {
+        out.copyFromFloats(this._flipped ? -v.x : v.x, v.y, this._flipped ? -v.z : v.z);
+        return out;
+    }
 
-        /* we need to manually tell the sprite player to render the sprite as X flipped */
-        this._spritePlayer.invertU = this._flipped;
+    /* The input frame the player's device gives this tick, quantized as it would be sent over the network. */
+    public sampleInput(): PlayerInput {
+        this._updateInput();
+        return encodeInput(this._moveInput.x, this._moveInput.y, this._jumpInput, this._dashInput, this._lightAttackInput, this._heavyAttackInput, this._switchGunInput);
+    }
+
+    private _applyInput(input: PlayerInput): void {
+        this._moveInput.copyFromFloats(input.x / 127, input.y / 127, 0);
+        this._jumpInput = (input.buttons & InputButton.Jump) !== 0;
+        this._dashInput = (input.buttons & InputButton.Dash) !== 0;
+        this._lightAttackInput = (input.buttons & InputButton.Light) !== 0;
+        this._heavyAttackInput = (input.buttons & InputButton.Heavy) !== 0;
+        this._switchGunInput = (input.buttons & InputButton.SwitchGun) !== 0;
     }
 
     protected _updateInput(): void {
@@ -1503,75 +1646,62 @@ export class Player implements IDisposable {
         return (this._flipped && this._moveInput.x < 0 || !this._flipped && this._moveInput.x > 0)
     }
 
+    /* Floor, wall and hit checks on simulation data. The floor is the stage's minimum height; the walls are its X
+       bounds; hurtboxes are 0.5 wide and 1 tall, standing on each player's position. */
     private _checkColliders(): void {
-        /* check for ground */
-        let groundRay = new Ray(this._transform.position.add(this._groundRaycastOffset), this._groundRaycastDirection, this._groundRaycastLength);
-        let getGroundMeshes = (mesh: Mesh) => {
-            return mesh.isPickable && mesh.layerMask & Game.GROUND_LAYER && mesh.isEnabled();
-        }
-        let groundRayPick = this._scene.pickWithRay(groundRay, getGroundMeshes);
-        let groundRayHelper = new RayHelper(groundRay);
-        this._grounded = groundRayPick.hit;
+        /* ground: within 0.01 above the floor counts as standing on it */
+        const floorY = this._game.playerMinPosition.y;
+        this._grounded = this._position.y - floorY <= 0.01;
         if (this._grounded){
-            this._transform.position.copyFromFloats(this._transform.position.x, groundRayPick.pickedPoint.y, this._transform.position.z);
+            this._position.y = floorY;
         }
 
-        let getWallMeshes = (mesh: Mesh) => {
-            return mesh.isPickable && mesh.layerMask & Game.WALL_LAYER && mesh.isEnabled();
-        }
-        /* check for walls */
-        this._wallRaycastDirection.rotateByQuaternionToRef(this._transform.rotationQuaternion, this._wallRaycastActual);
-        this._wallRaycastOffset.rotateByQuaternionToRef(this._transform.rotationQuaternion, this._wallRaycastPositionActual);
-        this._wallRaycastPositionActual.addInPlace(this._transform.position);
-        let wallRay = new Ray(this._wallRaycastPositionActual, this._wallRaycastActual, this._wallRaycastLength);
-        let wallRayPick = this._scene.pickWithRay(wallRay, getWallMeshes);
-        this._facingWall = wallRayPick.hit;
-        if (this._facingWall){
-        }
+        /* wall: within 0.3 ahead of a point 0.2 in front of the player */
+        const front = this._flipped ? this._position.x - this._wallRaycastOffset.x : this._position.x + this._wallRaycastOffset.x;
+        const wallDistance = this._flipped ? front - this._game.playerMinPosition.x : this._game.playerMaxPosition.x - front;
+        this._facingWall = wallDistance >= 0 && wallDistance <= this._wallRaycastLength;
 
-        /* check for hits */
+        /* hits */
         if (this._currentAnimation instanceof Attack){
-            //
-            let currentAttack = (this._currentAnimation as Attack);
-            let frame = this._spritePlayer.cellIndex;
-
-            let getHurtboxes = (mesh: Mesh) => {
-                return mesh.isPickable && mesh.layerMask & Game.HURTBOX_LAYER && mesh.isEnabled() && mesh.parent != this._transform;
-            }
-
+            const currentAttack = (this._currentAnimation as Attack);
+            const frame = this._animFrame;
             if (frame >= currentAttack.activeFrame && frame < currentAttack.recoveryFrame){
-                let attackHit = false;
                 for(let i = 0; i < currentAttack.hitCastVectors.length; ++i){
-                    this._hitCastOffsetActual.copyFrom(currentAttack.hitCastOffsets[Math.min(i, currentAttack.hitCastOffsets.length-1)]);
-                    this._hitCastOffsetActual.rotateByQuaternionToRef(this._transform.rotationQuaternion, this._hitCastOffsetActual);
-                    this._hitCastOffsetActual.addInPlace(this._transform.position);
-
-                    this._hitCastVectorActual.copyFrom(currentAttack.hitCastVectors[i]);
-                    this._hitCastVectorActual.rotateByQuaternionToRef(this._transform.rotationQuaternion, this._hitCastVectorActual);
-                    let hitRay = new Ray(this._hitCastOffsetActual, this._hitCastVectorActual, this._hitCastVectorActual.length());
-                    let hitRayPick = this._scene.pickWithRay(hitRay, getHurtboxes);
-                    if (hitRayPick.hit){
-                        let hurtPlayer : Player;
-                        let hurtBox = hitRayPick.pickedMesh as Mesh;
-                        this._game.players.forEach((player) => {
-                            if (player._hurtboxes.indexOf(hurtBox) != -1 ){
-                                hurtPlayer = player;
-                                return;
-                            }
-                        });
+                    this._faced(currentAttack.hitCastOffsets[Math.min(i, currentAttack.hitCastOffsets.length-1)], this._hitCastOffsetActual);
+                    this._hitCastOffsetActual.addInPlace(this._position);
+                    this._faced(currentAttack.hitCastVectors[i], this._hitCastVectorActual);
+                    const hurtPlayer = this._firstHurtboxHit(this._hitCastOffsetActual, this._hitCastVectorActual);
+                    if (hurtPlayer){
                         if (currentAttack.hitsOncePerUse) {
-                            if (!hurtPlayer || currentAttack.playersHit.indexOf(hurtPlayer) >= 0) {
+                            if (currentAttack.playersHit.indexOf(hurtPlayer) >= 0) {
                                 continue;
                             }
                             currentAttack.playersHit.push(hurtPlayer);
                         }
-                        let launchVectorActual: Vector3 = new Vector3(currentAttack.launchDirection.x, currentAttack.launchDirection.y, currentAttack.launchDirection.z);
-                        launchVectorActual.rotateByQuaternionToRef(this._transform.rotationQuaternion, launchVectorActual);
+                        const launchVectorActual = this._faced(currentAttack.launchDirection, new Vector3());
                         this._game.reportHit(<HitEvent>{hitPlayer: this, hurtPlayer: hurtPlayer, attack: currentAttack, launchVector: launchVectorActual});
                     }
                 }
             }
         }
+    }
+
+    /* The other player whose hurtbox the segment from ORIGIN along VECTOR enters first, or null. */
+    private _firstHurtboxHit(origin: Vector3, vector: Vector3): Player | null {
+        let closest: Player | null = null;
+        let closestT = Infinity;
+        for (const player of this._game.players) {
+            if (player === this || !player._initialized) {
+                continue;
+            }
+            const p = player._position;
+            const t = segmentBoxEntry(origin.x, origin.y, vector.x, vector.y, p.x - 0.25, p.y, p.x + 0.25, p.y + 1);
+            if (t !== null && t < closestT) {
+                closestT = t;
+                closest = player;
+            }
+        }
+        return closest;
     }
 
     private _doMovement(): void {
@@ -1602,7 +1732,7 @@ export class Player implements IDisposable {
                 this.doJumpMovement(this._velocity);
             }
             let posDelta = this._velocity.scale(this._deltaTime);
-            this._transform.position.addInPlace(posDelta);
+            this._position.addInPlace(posDelta);
         }
         this.applyBounds();
     }
@@ -1614,16 +1744,16 @@ export class Player implements IDisposable {
         if ( this._jumpSpeedCurrent > 0){
             this.doJumpMovement(this._velocity);
         }
-        this._transform.position.addInPlace(this._velocity.scale(this._deltaTime));
+        this._position.addInPlace(this._velocity.scale(this._deltaTime));
     };
 
     private applyBounds(): void{
-        this._transform.position.copyFromFloats(Math.min(this._transform.position.x, this._game.playerMaxPosition.x - this._wallRaycastOffset.x),
-                                                Math.min(this._transform.position.y, this._game.playerMaxPosition.y),
-                                                Math.min(this._transform.position.z, this._game.playerMaxPosition.z));
-        this._transform.position.copyFromFloats(Math.max(this._transform.position.x, this._game.playerMinPosition.x + this._wallRaycastOffset.x),
-                                                Math.max(this._transform.position.y, this._game.playerMinPosition.y),
-                                                Math.max(this._transform.position.z, this._game.playerMinPosition.z));
+        this._position.copyFromFloats(Math.min(this._position.x, this._game.playerMaxPosition.x - this._wallRaycastOffset.x),
+                                                Math.min(this._position.y, this._game.playerMaxPosition.y),
+                                                Math.min(this._position.z, this._game.playerMaxPosition.z));
+        this._position.copyFromFloats(Math.max(this._position.x, this._game.playerMinPosition.x + this._wallRaycastOffset.x),
+                                                Math.max(this._position.y, this._game.playerMinPosition.y),
+                                                Math.max(this._position.z, this._game.playerMinPosition.z));
     }
 
     public doGravityMovement(moveVector: Vector3): void {
@@ -1780,16 +1910,6 @@ export class Player implements IDisposable {
     private _setupColliders(): void {
         this._hurtboxes = [];
         this._hitboxes = [];
-        let hurtbox = MeshBuilder.CreateBox(this.getName()+"_hurtbox", {
-            width: 0.5, height: 1, depth: 0.5
-        }, this._scene);
-        hurtbox.layerMask = Game.HURTBOX_LAYER;
-        this._hurtboxes.push(hurtbox);
-
-        /* offset the player collider such that the transform origin is at the collider's bottom */
-        hurtbox.position = new Vector3(0, 0.5, 0);
-        hurtbox.bakeCurrentTransformIntoVertices();
-        hurtbox.setParent(this._transform);
     }
 
     public applyHit(hit: HitEvent): void {
@@ -1812,8 +1932,8 @@ export class Player implements IDisposable {
     private _enforceSeparation(): void {
         const attacker = this._separateFrom;
         this._separateFrom = null;
-        const position = this._transform.position;
-        const attackerX = attacker.getTransform().position.x;
+        const position = this._position;
+        const attackerX = attacker.getPosition().x;
         if (Math.abs(position.x - attackerX) >= this._separation){
             return;
         }
@@ -1843,7 +1963,7 @@ export class Player implements IDisposable {
 
     private _faceOpponent(): void {
         const opponent = this._game.players.find((player) => player !== this);
-        if (opponent && (opponent.getTransform().position.x < this._transform.position.x) !== this._flipped){
+        if (opponent && (opponent.getPosition().x < this._position.x) !== this._flipped){
             this._flip();
         }
     }
@@ -1857,7 +1977,7 @@ export class Player implements IDisposable {
 
     /* Places the player at X on the stage, at rest; used by tools/smoke-test.js. */
     public placeAt(x: number): void {
-        this._transform.position.x = x;
+        this._position.x = x;
         this._velocity.setAll(0);
         this._knockbackDirection.setAll(0);
     }
@@ -1916,6 +2036,77 @@ export class Player implements IDisposable {
 
     public getTransform(): TransformNode {
         return this._transform;
+    }
+
+    /* Mutable simulation fields, written to snapshots in this order. Tuning constants are left out. */
+    private static readonly SIM_BOOLS = ["_jumpInput", "_dashInput", "_lightAttackInput", "_heavyAttackInput", "_switchGunInput",
+        "_enabled", "_dead", "_canMove", "_canTransition", "_canJump", "_grounded", "_canBeHit", "_gunShotPlayed", "_canWallRun",
+        "_wallRanAlready", "_facingWall", "_isWallRunning", "_wallRunningJump", "_isWallStuck", "_flipped", "_gunDrawn",
+        "_animLoop", "_animPlaying"];
+    private static readonly SIM_NUMBERS = ["_hitTimer", "_ammoCount", "_health", "_dieTimerCurrent", "_stocks", "_separation",
+        "_jumpSpeedCurrent", "_dashTimerElapsed", "_dashCooldownTimerElapsed", "_dashDirection", "_wallRunSpeedCurrent",
+        "_wallJumpTimerElapsed", "_jumpTimerElapsed", "_animFrame", "_animFrom", "_animTo", "_animDirection", "_animDelay", "_animTime"];
+    private static readonly SIM_VECTORS = ["_position", "_velocity", "_knockbackDirection", "_moveInput", "_wallJumpSpeedCurrent",
+        "_lightFinisherAttackVelocityCurrent", "_jumpDiveKickAttackVelocityCurrent"];
+
+    /* Every animation state, in a fixed order, so a snapshot can name one by index. */
+    private _animationTable(): AnimationState[] {
+        return [this._idleAnimation, this._runAnimation, this._jumpAnimation, this._fallAnimation, this._hitAnimation,
+            this._landAnimation, this._dashAnimation, this._idleGunAnimation, this._runGunAnimation, this._jumpGunAnimation,
+            this._fallGunAnimation, this._hitGunAnimation, this._landGunAnimation, this._dashGunAnimation, this._switchGunAnimation,
+            this._switchGunReverseAnimation, this._wallRunAnimation, this._wallRunFlipAnimation, this._dieAnimation,
+            ...this.attackTable()];
+    }
+
+    /* Every attack, in a fixed order, so a snapshot or a pending hit can name one by index. */
+    public attackTable(): Attack[] {
+        return [this._light1Attack, this._light2Attack, this._lightRapidJabAttack, this._lightFinisherAttack, this._heavy1Attack,
+            this._heavyLauncherAttack, this._getupAttack, this._jumpKickAttack, this._jumpDiveKickAttack, this._shootGunAttack,
+            this._shootGunPos45Attack, this._jumpShootGunAttack, this._jumpShootGunPos45Attack, this._jumpShootGunNeg45Attack];
+    }
+
+    /* Writes the player's simulation state. */
+    public writeState(w: SimWriter): void {
+        const self = this as any;
+        Player.SIM_BOOLS.forEach((name) => w.bool(self[name]));
+        Player.SIM_NUMBERS.forEach((name) => w.num(self[name]));
+        Player.SIM_VECTORS.forEach((name) => {
+            const v: Vector3 = self[name];
+            w.num(v.x); w.num(v.y); w.num(v.z);
+        });
+        const table = this._animationTable();
+        w.num(table.indexOf(this._currentAnimation));
+        w.num(this._animOnEnd ? table.findIndex((a) => a.onAnimationEnd === this._animOnEnd) : -1);
+        w.num(this._separateFrom ? this._separateFrom.getIndex() : -1);
+        this.attackTable().forEach((attack) => {
+            w.num(attack.playersHit.reduce((mask, player) => mask | (1 << player.getIndex()), 0));
+        });
+    }
+
+    /* Restores state written by writeState. */
+    public readState(r: SimReader): void {
+        const self = this as any;
+        Player.SIM_BOOLS.forEach((name) => { self[name] = r.bool(); });
+        Player.SIM_NUMBERS.forEach((name) => { self[name] = r.num(); });
+        Player.SIM_VECTORS.forEach((name) => {
+            (self[name] as Vector3).copyFromFloats(r.num(), r.num(), r.num());
+        });
+        const table = this._animationTable();
+        this._currentAnimation = table[r.num()];
+        const onEnd = r.num();
+        this._animOnEnd = onEnd >= 0 ? table[onEnd].onAnimationEnd : null;
+        const separateFrom = r.num();
+        this._separateFrom = separateFrom >= 0 ? this._game.players[separateFrom] : null;
+        this.attackTable().forEach((attack) => {
+            const mask = r.num();
+            attack.playersHit = this._game.players.filter((player) => (mask & (1 << player.getIndex())) !== 0);
+        });
+        this.onHealthChanged.notifyObservers(this._health);
+    }
+
+    /* The simulation position, the transform's position before the frame's view update. */
+    public getPosition(): Vector3 {
+        return this._position;
     }
 
     public getPalette(): number {

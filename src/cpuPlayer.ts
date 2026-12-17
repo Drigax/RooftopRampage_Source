@@ -4,6 +4,7 @@ import { IDisposable, Scene } from "@babylonjs/core/scene";
 import { DeviceSource } from "@babylonjs/core/DeviceInput";
 import { Player, Attack, AnimationState } from "./player";
 import { Vector3 } from "@babylonjs/core/Maths";
+import { SimReader, SimWriter } from "./simState";
 
 enum CpuBehavior {
     Approach,
@@ -52,19 +53,19 @@ export class CpuPlayer extends Player{
     }
 
     protected _updateInput(): void {
-        let randomBehaviorInput = Math.random();
-        let randomAttackInput = Math.random();
-        let randomSwitchGunInput = Math.random();
+        let randomBehaviorInput = this._game.random();
+        let randomAttackInput = this._game.random();
+        let randomSwitchGunInput = this._game.random();
 
         if (!this.enemy){
             this.enemy = this._game.players[0];
         }
-        this.enemyPositionDelay.push(this.enemy.getTransform().position);
+        this.enemyPositionDelay.push(this.enemy.getPosition());
         if (this.enemyPositionDelay.length > this.enemyPositionDelayFrames){
             this.enemyPositionDelay.shift();
         }
         let delayedEnemyPosition = this.enemyPositionDelay[this.enemyPositionDelay.length-1];
-        let directionToEnemy = delayedEnemyPosition.subtractToRef(this.getTransform().position, this.enemyDistance);
+        let directionToEnemy = delayedEnemyPosition.subtractToRef(this.getPosition(), this.enemyDistance);
         let engagementRange = this._gunDrawn? this.gunEngagementRange : this.meleeEngagementRange;
 
         this._switchGunInput = false;
@@ -150,6 +151,33 @@ export class CpuPlayer extends Player{
             if (this._gunDrawn){
                 this._switchGunPercentageCurrent *= 4;
             }
+        }
+    }
+
+    /* The CPU's decision state follows the player's; the delayed enemy positions all reference the enemy's live position,
+       so only their count is saved. */
+    public writeState(w: SimWriter): void {
+        super.writeState(w);
+        w.num(this.currentBehavior);
+        w.num(this._switchGunPercentageCurrent);
+        w.num(this._switchGunCooldownCurrent);
+        w.num(this._switchGunFramesCooldown);
+        w.num(this.behaviorSwitchTimerCurrent);
+        w.num(this.enemyPositionDelay.length);
+    }
+
+    public readState(r: SimReader): void {
+        super.readState(r);
+        this.currentBehavior = r.num();
+        this._switchGunPercentageCurrent = r.num();
+        this._switchGunCooldownCurrent = r.num();
+        this._switchGunFramesCooldown = r.num();
+        this.behaviorSwitchTimerCurrent = r.num();
+        const delayed = r.num();
+        this.enemy = this._game.players[0];
+        this.enemyPositionDelay = [];
+        for (let i = 0; i < delayed; i++) {
+            this.enemyPositionDelay.push(this.enemy.getPosition());
         }
     }
 }
