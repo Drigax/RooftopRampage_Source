@@ -6,7 +6,8 @@
  * character select and exits to the main menu from the pause menu, confirming with Enter, and starts One Player with
  * Enter. Then checks, on WebGPU, that a mouse click and an emulated
  * gamepad (connected after load, and present from page load) each leave the title screen, that the pad alone moves
- * the main menu's focus (skipping a disabled option), opens and leaves the credits and starts a session, and plays a two-player game
+ * the main menu's focus (skipping a disabled option), opens the credits and leaves them with A, Start and B, ignores
+ * X as a select, and starts a session, and plays a two-player game
  * (keyboard and emulated gamepad): character select, level select by countdown, a lost stock, the getup attack and
  * the game's end, then the post-game menu (Character select beating Rematch, a locked character, palette clashes
  * resolved while hovering and cycling, the loser picking the level) and a keyboard Exit to the main menu.
@@ -282,7 +283,8 @@ function emulateGamepad(presentAtLoad) {
         await waitForChange("button A on title", title, `${slug(scenario)}-3-menu`);
         if (presentAtLoad) {
             /* The pad alone walks the main menu: D-pad down skips the disabled Two Players to Credits, A opens the credits
-               on Back, A returns to the main menu on One Player, and A starts a one-player session. */
+               on Back, A returns to the main menu on One Player, Start (pause) and B (back) also go back from the
+               credits, X does not select, and A starts a one-player session. */
             const pad = async (button) => {
                 await page.evaluate((b) => window.__smokePad.press(b, true), button);
                 await page.waitForTimeout(300);
@@ -301,6 +303,13 @@ function emulateGamepad(presentAtLoad) {
             await focusStep("A opens credits on Back", 0, ["credits", "CreditsBackButton"]);
             await shot(`${slug(scenario)}-4-credits`);
             await focusStep("A returns to the main menu", 0, ["mainMenu", "Button_OnePlayer"]);
+            await focusStep("D-pad down to Credits again", 13, ["mainMenu", "Button_Credits"]);
+            await focusStep("A opens credits again", 0, ["credits", "CreditsBackButton"]);
+            await focusStep("Start goes back to the main menu", 9, ["mainMenu", "Button_OnePlayer"]);
+            await focusStep("D-pad down to Credits a third time", 13, ["mainMenu", "Button_Credits"]);
+            await focusStep("A opens credits a third time", 0, ["credits", "CreditsBackButton"]);
+            await focusStep("B (right face button) goes back", 1, ["mainMenu", "Button_OnePlayer"]);
+            await focusStep("X (left face button) does not select", 2, ["mainMenu", "Button_OnePlayer"]);
             await focusStep("D-pad up stays on One Player", 12, ["mainMenu", "Button_OnePlayer"]);
             await pad(0);
             const m = await page.evaluate(() => window.rooftopRampage.getMenu());

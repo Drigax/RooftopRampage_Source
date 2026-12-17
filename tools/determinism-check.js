@@ -35,7 +35,7 @@ function checkInPage(ticks) {
     const rr = window.rooftopRampage;
     const debug = rr.debug;
     const SEED = 42;
-    const LIGHT = 4;
+    const CONFIRM = 64;
     const PAUSE = 32;
     const PAUSE_AT = 200;
     const RESUME_AT = 260;
@@ -56,7 +56,7 @@ function checkInPage(ticks) {
     let held = idle;
     for (let i = 0; i < ticks; i++) {
         if (i < MENU_TICKS) {
-            script.push(i === 5 || i === 15 ? { x: 0, y: 0, buttons: LIGHT } : idle);
+            script.push(i === 5 || i === 15 ? { x: 0, y: 0, buttons: CONFIRM } : idle);
             continue;
         }
         /* Pause on PAUSE_AT, stay idle on the pause menu, and press pause again on RESUME_AT to resume. */
@@ -76,7 +76,7 @@ function checkInPage(ticks) {
         script.push(held);
     }
     /* Wrong inputs move the cursor and never select, so a rollback from the menus has to undo staying in them. */
-    const wrong = script.map((input) => ({ x: -input.x || 127, y: 0, buttons: input.buttons & ~LIGHT }));
+    const wrong = script.map((input) => ({ x: -input.x || 127, y: 0, buttons: input.buttons & ~CONFIRM }));
     /* The CPU's entry is left out, so it plays from its own decisions and the seeded random numbers. */
     const run = (inputs, from, to, hashes) => {
         for (let i = from; i < to; i++) {
@@ -139,7 +139,7 @@ function checkInPage(ticks) {
         debug.knockOut(1);
         while (rr.getMatchState().result === null && tick < 2400) { debug.stepSim([idle]); tick++; }
         const end = { result: rr.getMatchState().result, phase: debug.getPhase(), tick: debug.getSimTick(), hash: debug.hashSim() };
-        debug.stepSim([{ x: 0, y: 0, buttons: LIGHT }]);
+        debug.stepSim([{ x: 0, y: 0, buttons: CONFIRM }]);
         debug.stepSim([idle]);
         end.afterRematch = debug.getPhase();
         end.scores = rr.getSession().players.map((p) => p.score);

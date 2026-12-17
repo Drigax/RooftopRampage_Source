@@ -67,8 +67,11 @@ export enum InputButton {
     SwitchGun = 16,
     /* Read by the session, never by the fighter: pauses a one-player battle. */
     Pause = 32,
-    /* Read by the menus, never by the fighter: selects, like light attack and jump. Enter on the keyboard. */
-    Confirm = 64
+    /* Read by the menus, never by the fighter: selects. J, Space or Enter on the keyboard, the bottom face button on a
+       gamepad, light attack or jump on the touch gamepad. */
+    Confirm = 64,
+    /* Read by the menus, never by the fighter: goes back. Escape on the keyboard, the right face button on a gamepad. */
+    Back = 128
 }
 
 /* One player's input for one tick: stick axes as integers in [-127, 127] (right and up positive), button bits, and
@@ -1567,33 +1570,36 @@ export class Player implements IDisposable {
             this._lightAttackInput, this._heavyAttackInput, this._switchGunInput] as const;
         this._updateInput();
         const input = encodeInput(this._moveInput.x, this._moveInput.y, this._jumpInput, this._dashInput, this._lightAttackInput, this._heavyAttackInput, this._switchGunInput);
-        if (this._isPausePressed()) {
-            input.buttons |= InputButton.Pause;
-        }
-        if (this._deviceSource?.deviceType === DeviceType.Keyboard && !!this._deviceSource.getInput(13)) {
-            input.buttons |= InputButton.Confirm;
-        }
+        input.buttons |= this._menuButtons();
         this._moveInput.copyFromFloats(saved[0], saved[1], saved[2]);
         [, , , this._jumpInput, this._dashInput, this._lightAttackInput, this._heavyAttackInput, this._switchGunInput] = saved;
         return input;
     }
 
-    /* Escape or P on the keyboard; Start, Options or + (button 9 on every standard-mapped gamepad). Touch has no pause. */
-    private _isPausePressed(): boolean {
+    /* The Pause, Confirm and Back bits from the device, read after _updateInput. Gamepads use standard-mapping
+       positions on every pad: 0 is the bottom face button, 1 the right one, 9 Start (Options, +). Touch has no pause
+       or back. */
+    private _menuButtons(): number {
         const device = this._deviceSource;
         if (!device) {
-            return false;
+            return 0;
         }
+        const bits = (pause: boolean, confirm: boolean, back: boolean) =>
+            (pause ? InputButton.Pause : 0) | (confirm ? InputButton.Confirm : 0) | (back ? InputButton.Back : 0);
         switch (device.deviceType) {
-            case DeviceType.Keyboard:
-                return !!device.getInput(27) || !!device.getInput(80);
+            case DeviceType.Keyboard: {
+                const escape = !!device.getInput(27);
+                return bits(escape || !!device.getInput(80), this._lightAttackInput || this._jumpInput || !!device.getInput(13), escape);
+            }
             case DeviceType.Xbox:
             case DeviceType.DualShock:
             case DeviceType.Switch:
             case DeviceType.Generic:
-                return device.getInput(9) > 0.5;
+                return bits(device.getInput(9) > 0.5, device.getInput(0) > 0.5, device.getInput(1) > 0.5);
+            case DeviceType.Touch:
+                return bits(false, this._lightAttackInput || this._jumpInput, false);
             default:
-                return false;
+                return 0;
         }
     }
 

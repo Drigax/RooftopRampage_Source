@@ -364,6 +364,16 @@ export class GameUI {
         }
     }
 
+    /* Leaves the credits for the main menu; returns whether the showing screen had a back. */
+    public back(): boolean {
+        if (this._focusButtons !== this._creditsFocus) {
+            return false;
+        }
+        this._selectSound?.play();
+        this.showMainMenu();
+        return true;
+    }
+
     /* The showing focus screen and its focused button's name, or null. */
     public getFocus(): { screen: string, button: string } | null {
         const entry = this._focusButtons[this._focusIndex];

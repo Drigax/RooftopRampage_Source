@@ -39,21 +39,22 @@ export enum SessionPhase {
     Paused
 }
 
-/* A player's menu reading of an input frame: stick axes in [-1, 1], whether a select button (light attack, jump or
-   Enter) is down, and whether the pause button is down. */
+/* A player's menu reading of an input frame: stick axes in [-1, 1] and whether the Confirm, Pause and Back buttons are
+   down. */
 interface MenuInput {
     x: number;
     y: number;
     confirm: boolean;
     pause: boolean;
+    back: boolean;
 }
 
 function menuInputOf(input: PlayerInput | undefined): MenuInput {
     if (!input){
-        return { x: 0, y: 0, confirm: false, pause: false };
+        return { x: 0, y: 0, confirm: false, pause: false, back: false };
     }
-    return { x: input.x / 127, y: input.y / 127, confirm: (input.buttons & (InputButton.Light | InputButton.Jump | InputButton.Confirm)) !== 0,
-        pause: (input.buttons & InputButton.Pause) !== 0 };
+    return { x: input.x / 127, y: input.y / 127, confirm: (input.buttons & InputButton.Confirm) !== 0,
+        pause: (input.buttons & InputButton.Pause) !== 0, back: (input.buttons & InputButton.Back) !== 0 };
 }
 
 /* Everything needed to replay a session: its start (human players, seed), each tick's input frames (null for a CPU
@@ -67,7 +68,21 @@ export interface SessionRecording {
     hashes: number[];
 }
 
-export const RECORDING_VERSION = 1;
+export const RECORDING_VERSION = 2;
+
+/* RECORDING in this build's version. Version 1 frames confirmed menus with light attack or jump; they gain the Confirm
+   bit, which replays them the same. */
+function upgradeRecording(recording: SessionRecording): SessionRecording {
+    if (recording.version === 1){
+        const confirmers = InputButton.Light | InputButton.Jump;
+        return { ...recording, version: 2, frames: recording.frames.map((frame) => frame.map((input) =>
+            input && (input.buttons & confirmers) ? { ...input, buttons: input.buttons | InputButton.Confirm } : input)) };
+    }
+    if (recording.version !== RECORDING_VERSION){
+        throw new Error("Recording version " + recording.version + " does not match this build's " + RECORDING_VERSION);
+    }
+    return recording;
+}
 
 /* A random seed for a local session. */
 function newSessionSeed(): number {
@@ -293,6 +308,19 @@ export class Game {
             }
             /* setup fullscreen game */
             canvas.addEventListener('dblclick', enterFullscreen);
+            /* In fullscreen the browser takes Escape to leave fullscreen. The Keyboard Lock API, where the browser has it
+               (Chromium), hands Escape to the game as pause and back; holding Escape still leaves fullscreen. */
+            document.addEventListener("fullscreenchange", () => {
+                const keyboard = (navigator as any).keyboard;
+                if (!keyboard?.lock) {
+                    return;
+                }
+                if (document.fullscreenElement) {
+                    keyboard.lock(["Escape"]).catch(() => { /* Not allowed here; Escape leaves fullscreen as usual. */ });
+                } else {
+                    keyboard.unlock();
+                }
+            });
             let isMobile = false;
             /* mobile check */
             if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent)) {
@@ -361,7 +389,8 @@ export class Game {
     }
 
     /* Steps the main menu and credits focus from every connected player's input, outside the simulation: up and down
-       move it, a confirm press (light attack, jump or Enter) activates it. Presses held when the screen opened are ignored
+       move it, a Confirm press activates it, and a Back or pause press goes back where the screen has a
+       back. Presses held when the screen opened are ignored
        until released. */
     private pollMenuFocus(): void {
         if (this.session || this._onTitleScreen || !this._assetsLoaded || !this.gameUI.hasFocusButtons) {
@@ -373,7 +402,7 @@ export class Game {
         }
         for (let index = 0; index < this.players.length; index++) {
             const input = menuInputOf(this.players[index].sampleInput());
-            const previous = this._focusPrevious[index] || { x: 0, y: 0, confirm: true };
+            const previous = this._focusPrevious[index] || { x: 0, y: 0, confirm: true, pause: true, back: true };
             this._focusPrevious[index] = input;
             if (input.y >= 0.5 && previous.y < 0.5) {
                 this.gameUI.moveFocus(-1);
@@ -382,6 +411,9 @@ export class Game {
             }
             if (input.confirm && !previous.confirm) {
                 this.gameUI.activateFocus();
+                return;
+            }
+            if (((input.pause && !previous.pause) || (input.back && !previous.back)) && this.gameUI.back()) {
                 return;
             }
         }
@@ -547,7 +579,7 @@ export class Game {
         });
         /* Select counts as held at the start, so the press that chose the session does not select a character; this
            keeps the session's start independent of the local devices. */
-        this._previousMenuInputs = this.players.map(() => ({ x: 0, y: 0, confirm: true, pause: true }));
+        this._previousMenuInputs = this.players.map(() => ({ x: 0, y: 0, confirm: true, pause: true, back: true }));
         this.recording = this.recordSessions ? { version: RECORDING_VERSION, humanCount, seed: seed | 0, frames: [], hashes: [] } : null;
         this._pendingHits = [];
         this.inMenu = false;
@@ -629,9 +661,7 @@ export class Game {
     /* Starts RECORDING from its start and plays it in real time, its input frames in place of the devices; the screens
        show it as it was played. At the end the simulation pauses on the last tick. */
     public playRecording(recording: SessionRecording): void {
-        if (recording.version !== RECORDING_VERSION){
-            throw new Error("Recording version " + recording.version + " does not match this build's " + RECORDING_VERSION);
-        }
+        recording = upgradeRecording(recording);
         const recordSessions = this.recordSessions;
         this.recordSessions = false;
         this.beginSession(recording.humanCount, recording.seed);
@@ -673,9 +703,7 @@ export class Game {
 
     /* Plays RECORDING from its start with the real-time loop paused, returning the state hash after each tick. */
     public replay(recording: SessionRecording): number[] {
-        if (recording.version !== RECORDING_VERSION){
-            throw new Error("Recording version " + recording.version + " does not match this build's " + RECORDING_VERSION);
-        }
+        recording = upgradeRecording(recording);
         this.simPaused = true;
         const recordSessions = this.recordSessions;
         this.recordSessions = false;
@@ -722,7 +750,7 @@ export class Game {
     }
 
     /* A menu tick for each human player. Character select: left and right move, up and down change palette. Level
-       select: left and right move. Post-game: up and down move. A light attack, jump or Enter press, or a click, selects.
+       select: left and right move. Post-game: up and down move. A Confirm press or a click selects; on the pause menu Back or pause resumes.
        Then the countdown runs, and a decided menu moves the session on. */
     private menuTick(frame: (PlayerInput | undefined)[]): void {
         const menu = this.menu;
@@ -745,7 +773,7 @@ export class Game {
             if (frameInput.pointer){
                 menu.select(index, frameInput.pointer - 1);
             }
-            if (menu instanceof PauseMenu && input.pause && !previous.pause){
+            if (menu instanceof PauseMenu && ((input.pause && !previous.pause) || (input.back && !previous.back))){
                 menu.select(index, PauseOption.Resume);
             }
         });
@@ -882,8 +910,8 @@ export class Game {
         w.num(session.gamesPlayed);
         session.players.forEach((p) => { w.num(p.character); w.num(p.palette); w.num(p.score); });
         this.players.forEach((_, i) => {
-            const previous = this._previousMenuInputs[i] || { x: 0, y: 0, confirm: false, pause: false };
-            w.num(previous.x); w.num(previous.y); w.bool(previous.confirm); w.bool(previous.pause);
+            const previous = this._previousMenuInputs[i] || { x: 0, y: 0, confirm: false, pause: false, back: false };
+            w.num(previous.x); w.num(previous.y); w.bool(previous.confirm); w.bool(previous.pause); w.bool(previous.back);
         });
         const menu = this.menu;
         if (menu){
@@ -919,7 +947,7 @@ export class Game {
         session.levelPicker = r.num();
         session.gamesPlayed = r.num();
         session.players.forEach((p) => { p.character = r.num(); p.palette = r.num(); p.score = r.num(); });
-        this._previousMenuInputs = this.players.map(() => ({ x: r.num(), y: r.num(), confirm: r.bool(), pause: r.bool() }));
+        this._previousMenuInputs = this.players.map(() => ({ x: r.num(), y: r.num(), confirm: r.bool(), pause: r.bool(), back: r.bool() }));
         /* The menu is rebuilt for the phase from the restored session, then its choices are restored. */
         this.phase = phase;
         this.menu = phase === SessionPhase.CharacterSelect ? new CharacterSelectMenu(session.players.map((p) => p.character), session.players.map((p) => p.palette), session.players.map((p) => p.isCpu))
