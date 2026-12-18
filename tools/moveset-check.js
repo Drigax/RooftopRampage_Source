@@ -7,10 +7,23 @@
  *   - each input starts the expected move (light, medium and heavy, neutral, up and down, grounded and airborne);
  *   - a grounded shot draws the gun (cells 251-255), fires, holsters (255-251) and returns to idle;
  *   - grounded shots hit player 2 (airborne ones fire from jump height, over a standing player);
+ *   - a bullet travels: a neutral heavy fired from 4 units away lands 10-16 ticks after the bullet appears, and the
+ *     bullet is gone once it hits; a snapshot saved with the bullet in flight and restored replays to the same hash;
  *   - the down + medium launcher's super armor: a jab from player 2 during its startup deals its damage once, with
  *     no hitstun (cell 125 never shows), and the launcher still lands; the same jab interrupts a neutral medium.
  *
- * Usage: node tools/moveset-check.js [BUILD_DIR=dist-test]
+ *   - the air spin kick (medium) leaves momentum alone: it rises as far as the air light kick;
+ *   - the getup attack near a wall: an opponent stopped by the wall 3.5 units from the attacker (at least 75% of the
+ *     4-unit separation) stays against that wall; one stopped 1 unit away moves 4 units to the attacker's other side;
+ *   - knockback: no move leaves player 2 standing on the floor with knockback still pushing it down;
+ *   - ammo and reload: six shots empty the gun; the next heavy press reloads in place; a dash cancels the reload and
+ *     keeps its progress, which holds while cancelled; another heavy press resumes it, and it refills six bullets.
+ *   - the HUD reload panel: over 12 frames of a reload, its hopping letters reach above the panel in some frame and
+ *     keep about the same count of dark pixels in every frame (within 15%), so no letter is clipped.
+ * It also saves SHOT_DIR/bullet.png, a frame with a bullet 6 ticks into its flight, and SHOT_DIR/reload.png, a frame
+ * with the reload meter about half full.
+ *
+ * Usage: node tools/moveset-check.js [BUILD_DIR=dist-test] [SHOT_DIR=smoke-shots]
  *   npm run build:test && npm run moveset
  *
  * Exits 1 on a failed check or a page error. Needs Playwright's Chromium: `npx playwright-core install chromium`.
@@ -21,6 +34,7 @@ const { chromium } = require("playwright-core");
 const { serve } = require("./static-server");
 
 const buildDir = path.resolve(process.argv[2] || "dist-test");
+const shotDir = path.resolve(process.argv[3] || "smoke-shots");
 
 /* Runs in the page: plays each move and returns its cells and damage. */
 function movesInPage() {
@@ -54,13 +68,21 @@ function movesInPage() {
         if (prep) prep();
         const [h1, h2] = players().map((p) => p.health);
         const cells = [];
+        let groundedFall = false;
+        const y0 = debug.getPlayerViews()[0].simY;
+        let rise = 0;
+        let y25 = y0;
         for (let t = 0; t < 150; t++) {
             debug.stepSim([t < hold ? input : idle, t === p2At ? p2Input : idle]);
             const c = frame(0);
             if (cells[cells.length - 1] !== c) cells.push(c);
+            const v2 = debug.getPlayerViews()[1];
+            if (v2.grounded && v2.knockback.y < 0) groundedFall = true;
+            rise = Math.max(rise, debug.getPlayerViews()[0].simY - y0);
+            if (t === 25) y25 = debug.getPlayerViews()[0].simY;
         }
         const [e1, e2] = players().map((p) => p.health);
-        out.moves[name] = { cells, p1Damage: h1 - e1, p2Damage: h2 - e2 };
+        out.moves[name] = { cells, p1Damage: h1 - e1, p2Damage: h2 - e2, groundedFall, rise, drop: y0 - y25 };
     };
     const jump = () => {
         for (let i = 0; i < 11; i++) debug.stepSim([{ x: 0, y: 0, buttons: JUMP }, idle]);
@@ -74,12 +96,131 @@ function movesInPage() {
     play("down + heavy", { x: 0, y: -127, buttons: HEAVY });
     play("air light", { x: 0, y: 0, buttons: LIGHT }, { prep: jump });
     play("air medium", { x: 0, y: 0, buttons: MEDIUM }, { prep: jump });
+    play("air up + medium", { x: 0, y: 127, buttons: MEDIUM }, { prep: jump });
+    play("air down + medium", { x: 0, y: -127, buttons: MEDIUM }, { prep: jump });
     play("air heavy", { x: 0, y: 0, buttons: HEAVY }, { prep: jump });
     play("air up + heavy", { x: 0, y: 127, buttons: HEAVY }, { prep: jump });
     play("air down + heavy", { x: 0, y: -127, buttons: HEAVY }, { prep: jump });
     play("down + medium, jabbed", { x: 0, y: -127, buttons: MEDIUM }, { p2Input: { x: 0, y: 0, buttons: LIGHT }, p2At: 0 });
+    /* Bullet flight: player 2 stands 4 units away; records the ticks the bullet appears and the hit lands. */
+    {
+        startBattle();
+        debug.placePlayer(0, -3);
+        debug.placePlayer(1, 1);
+        for (let i = 0; i < 60; i++) debug.stepSim([idle, idle]);
+        for (let i = 0; i < 2; i++) debug.stepSim([idle, { x: -127, y: 0, buttons: 0 }]);
+        for (let i = 0; i < 20; i++) debug.stepSim([idle, idle]);
+        const h2 = players()[1].health;
+        const flight = { fired: -1, hit: -1, bulletsAfter: -1, hash: 0, rollbackHash: 0 };
+        let saved = null;
+        for (let t = 0; t < 150; t++) {
+            debug.stepSim([t < 3 ? { x: 0, y: 0, buttons: HEAVY } : idle, idle]);
+            if (flight.fired < 0 && debug.getPlayerViews()[0].projectiles.length > 0) {
+                flight.fired = t;
+                saved = { t, bytes: debug.saveSim() };
+            }
+            if (flight.hit < 0 && players()[1].health < h2) {
+                flight.hit = t;
+                flight.bulletsAfter = debug.getPlayerViews()[0].projectiles.length;
+            }
+        }
+        flight.hash = debug.hashSim();
+        if (saved) {
+            debug.loadSim(saved.bytes);
+            for (let t = saved.t + 1; t < 150; t++) debug.stepSim([idle, idle]);
+            flight.rollbackHash = debug.hashSim();
+        }
+        out.flight = flight;
+        out.flightSnapshot = saved ? { t: saved.t, bytes: saved.bytes } : null;
+    }
+    /* Ammo and reload: player 2 stands 6 units away. */
+    {
+        startBattle();
+        debug.placePlayer(0, -3);
+        debug.placePlayer(1, 3);
+        for (let i = 0; i < 60; i++) debug.stepSim([idle, idle]);
+        const view = () => debug.getPlayerViews()[0];
+        const press = (buttons, ticks) => {
+            for (let t = 0; t < ticks; t++) debug.stepSim([t < 3 ? { x: 0, y: 0, buttons } : idle, idle]);
+        };
+        const reload = { ammoStart: view().ammo, ammoAfterSix: -1, reloadingOnSeventh: false, ammoOnSeventh: -1,
+            progressAtDash: -1, reloadingAfterDash: true, progressAfterWait: -1, reloadingOnResume: false,
+            ammoAfterReload: -1, progressAfterReload: -1 };
+        for (let i = 0; i < 6; i++) press(HEAVY, 80);
+        reload.ammoAfterSix = view().ammo;
+        press(HEAVY, 4);
+        reload.reloadingOnSeventh = view().reloading;
+        reload.ammoOnSeventh = view().ammo;
+        press(0, 41);
+        reload.progressAtDash = view().reloadProgress;
+        press(2, 3);
+        reload.reloadingAfterDash = view().reloading;
+        press(0, 60);
+        reload.progressAfterWait = view().reloadProgress;
+        out.reloadSnapshot = debug.saveSim();
+        press(HEAVY, 4);
+        reload.reloadingOnResume = view().reloading;
+        press(0, 120);
+        reload.ammoAfterReload = view().ammo;
+        reload.progressAfterReload = view().reloadProgress;
+        out.reload = reload;
+    }
+    /* Getup near a wall: player 2 gets up GAP units from player 1, which stands against the right wall. */
+    const getupNearWall = (gap) => {
+        startBattle();
+        debug.placePlayer(0, 100);
+        for (let i = 0; i < 5; i++) debug.stepSim([idle, idle]);
+        const wallX = players()[0].x;
+        debug.placePlayer(1, wallX - gap);
+        for (let i = 0; i < 5; i++) debug.stepSim([idle, idle]);
+        debug.knockOut(1);
+        for (let i = 0; i < 600; i++) debug.stepSim([idle, idle]);
+        const [p1, p2] = players();
+        return { gap, wallX, p1x: p1.x, p2x: p2.x, separation: Math.abs(p1.x - p2.x), sameSide: p1.x > p2.x };
+    };
+    out.getupWall = [getupNearWall(3.5), getupNearWall(1)];
     play("medium, jabbed", { x: 0, y: 0, buttons: MEDIUM }, { p2Input: { x: 0, y: 0, buttons: LIGHT }, p2At: 0 });
     return out;
+}
+
+/* Runs in the page: finds player 1's reload panel in each PNG FRAME (base64) by its brown and yellow, and counts
+   the dark letter pixels above its top border and in all, over the panel's columns. */
+async function reloadPanelInPage(frames) {
+    const load = (src) => new Promise((ok) => { const i = new Image(); i.onload = () => ok(i); i.src = "data:image/png;base64," + src; });
+    const near = (d, i, r, g, b) => Math.abs(d[i] - r) < 16 && Math.abs(d[i + 1] - g) < 16 && Math.abs(d[i + 2] - b) < 16;
+    const result = { found: false, box: null, above: [], letters: [], maxAbove: 0, minLetters: Infinity, maxLetters: 0 };
+    for (const frame of frames) {
+        const img = await load(frame);
+        const c = document.createElement("canvas");
+        c.width = img.width; c.height = img.height;
+        const ctx = c.getContext("2d");
+        ctx.drawImage(img, 0, 0);
+        const d = ctx.getImageData(0, 0, c.width, c.height).data;
+        let minX = Infinity, maxX = -1, minY = Infinity, maxY = -1;
+        for (let y = 0; y < c.height * 0.7; y++) {
+            for (let x = 0; x < c.width / 2; x++) {
+                const i = (y * c.width + x) * 4;
+                if (near(d, i, 0x4a, 0x2e, 0x14) || near(d, i, 0xf2, 0xc2, 0x30)) {
+                    minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+                }
+            }
+        }
+        if (maxX < 0) continue;
+        result.found = true;
+        result.box = { minX, maxX, minY, maxY };
+        const dark = (x, y) => { const i = (y * c.width + x) * 4; return d[i] < 50 && d[i + 1] < 50 && d[i + 2] < 50; };
+        let above = 0, letters = 0;
+        for (let x = minX; x <= maxX; x++) {
+            for (let y = minY - 14; y < minY - 2; y++) if (dark(x, y)) above++;
+            for (let y = minY; y <= maxY; y++) if (dark(x, y)) letters++;
+        }
+        result.above.push(above);
+        result.letters.push(letters + above);
+        result.maxAbove = Math.max(result.maxAbove, above);
+        result.minLetters = Math.min(result.minLetters, letters + above);
+        result.maxLetters = Math.max(result.maxLetters, letters + above);
+    }
+    return result;
 }
 
 const range = (from, to) => {
@@ -115,24 +256,82 @@ const groundedShot = (from, to) => [...range(251, 255), ...range(from, to), ...r
             "up + medium": { start: [115] },
             "down + medium": { start: range(109, 114) },
             "heavy": { start: groundedShot(188, 199), hits: true },
-            "up + heavy": { start: groundedShot(200, 211) },
+            "up + heavy": { start: groundedShot(202, 211) },
             "down + heavy": { start: groundedShot(188, 199), hits: true },
             "air light": { start: [49] },
-            "air medium": { start: [58] },
+            "air medium": { start: range(115, 124) },
+            "air up + medium": { start: [49, 50] },
+            "air down + medium": { start: [58] },
             "air heavy": { start: range(212, 223) },
-            "air up + heavy": { start: range(224, 235) },
-            "air down + heavy": { start: range(236, 247) }
+            "air up + heavy": { start: range(226, 235) },
+            "air down + heavy": { start: range(238, 247) }
         };
         for (const [name, move] of Object.entries(r.moves)) {
-            console.log(`${name}: cells ${move.cells.join(",")}; player 1 took ${move.p1Damage}, player 2 took ${move.p2Damage}`);
+            console.log(`${name}: cells ${move.cells.join(",")}; player 1 took ${move.p1Damage}, player 2 took ${move.p2Damage}; rose ${move.rise.toFixed(2)}, dropped ${move.drop.toFixed(2)} by tick 25`);
             const want = expected[name];
             if (!want) continue;
             check(startsWith(move.cells, want.start), `${name}: expected cells starting ${want.start.join(",")}, got ${move.cells.join(",")}`);
             if (want.hits) check(move.p2Damage > 0, `${name}: expected a hit on player 2`);
+            check(!move.groundedFall, `${name}: player 2 stood on the floor with downward knockback left`);
         }
         const armored = r.moves["down + medium, jabbed"];
         check(armored.p1Damage === 500 && !armored.cells.includes(125) && armored.p2Damage > 0,
             `super armor: expected the launcher to take the jab's 500 once without hitstun and still land, got ${JSON.stringify(armored)}`);
+        const f = r.flight;
+        console.log(`bullet flight: fired on tick ${f.fired}, hit on tick ${f.hit}, ${f.bulletsAfter} bullets left after the hit; final hash ${f.hash}, after rollback ${f.rollbackHash}`);
+        check(f.hash === f.rollbackHash, `bullet flight: a rollback with the bullet in flight ends on hash ${f.rollbackHash}, expected ${f.hash}`);
+        check(f.fired >= 0 && f.hit - f.fired >= 10 && f.hit - f.fired <= 16 && f.bulletsAfter === 0,
+            `bullet flight: expected a hit 10-16 ticks after the bullet appears and no bullet left, got ${JSON.stringify(f)}`);
+        if (r.flightSnapshot) {
+            const bullets = await page.evaluate((snapshot) => {
+                const debug = window.rooftopRampage.debug;
+                debug.loadSim(snapshot.bytes);
+                for (let t = 0; t < 5; t++) debug.stepSim([{ x: 0, y: 0, buttons: 0 }, { x: 0, y: 0, buttons: 0 }]);
+                return debug.getPlayerViews()[0].projectiles;
+            }, r.flightSnapshot);
+            await page.waitForTimeout(500);
+            fs.mkdirSync(shotDir, { recursive: true });
+            await page.screenshot({ path: path.join(shotDir, "bullet.png") });
+            console.log(`bullet screenshot: ${path.join(shotDir, "bullet.png")}, bullets ${JSON.stringify(bullets)}`);
+        }
+        const rl = r.reload;
+        console.log(`ammo and reload: ${JSON.stringify(rl)}`);
+        check(rl.ammoStart === 6 && rl.ammoAfterSix === 0, `ammo: expected 6 bullets, empty after six shots, got ${JSON.stringify(rl)}`);
+        check(rl.reloadingOnSeventh && rl.ammoOnSeventh === 0, `reload: expected the seventh press to reload, got ${JSON.stringify(rl)}`);
+        check(!rl.reloadingAfterDash && rl.progressAtDash > 0.5 && rl.progressAfterWait >= rl.progressAtDash && rl.progressAfterWait < 1.5,
+            `reload: expected a dash to cancel the reload and keep its progress, got ${JSON.stringify(rl)}`);
+        check(rl.reloadingOnResume && rl.ammoAfterReload === 6 && rl.progressAfterReload === 0,
+            `reload: expected another press to resume the reload and refill six bullets, got ${JSON.stringify(rl)}`);
+        if (r.reloadSnapshot) {
+            await page.evaluate((bytes) => {
+                const debug = window.rooftopRampage.debug;
+                debug.loadSim(bytes);
+                debug.stepSim([{ x: 0, y: 0, buttons: 16 }, { x: 0, y: 0, buttons: 0 }]);
+            }, r.reloadSnapshot);
+            await page.waitForTimeout(500);
+            await page.screenshot({ path: path.join(shotDir, "reload.png") });
+            console.log(`reload screenshot: ${path.join(shotDir, "reload.png")}`);
+            const frames = [];
+            for (let i = 0; i < 12; i++) {
+                frames.push((await page.screenshot()).toString("base64"));
+                await page.waitForTimeout(37);
+            }
+            const panel = await page.evaluate(reloadPanelInPage, frames);
+            console.log(`reload panel: ${JSON.stringify(panel)}`);
+            check(panel.found && panel.maxAbove > 0, `reload panel: expected letters above the panel in some frame, got ${JSON.stringify(panel)}`);
+            /* A letter crossing the panel's 2-pixel border loses those pixels into it, so the count moves by up to 15%;
+               a clipped panel shows no letter above it at all. */
+            check(panel.found && panel.minLetters >= panel.maxLetters * 0.85,
+                `reload panel: expected every frame to show the whole word, got ${JSON.stringify(panel)}`);
+        }
+        const [far, near] = r.getupWall;
+        console.log(`getup near a wall: ${JSON.stringify(r.getupWall)}`);
+        check(far.sameSide && Math.abs(far.p1x - far.wallX) < 0.01 && far.separation >= 3,
+            `getup near a wall: expected the opponent 3.5 units away to stay against the wall, got ${JSON.stringify(far)}`);
+        check(!near.sameSide && Math.abs(near.separation - 4) < 0.01,
+            `getup near a wall: expected the opponent 1 unit away to move 4 units to the other side, got ${JSON.stringify(near)}`);
+        const spin = r.moves["air medium"], kick = r.moves["air light"];
+        check(Math.abs(spin.rise - kick.rise) < 0.01, `air medium: expected the spin kick to rise as the air light kick does (${kick.rise.toFixed(2)}), got ${spin.rise.toFixed(2)}`);
         const plain = r.moves["medium, jabbed"];
         check(plain.cells.includes(125), `no armor: expected the jab to interrupt a neutral medium, got ${JSON.stringify(plain)}`);
     } catch (e) {

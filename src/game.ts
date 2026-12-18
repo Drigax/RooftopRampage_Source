@@ -576,6 +576,8 @@ export class Game {
             const index = player.getIndex();
             player.onStockLost.add((stocks) => this.gameUI.setPlayerStocks(index, stocks));
             player.onHealthChanged.add(() => this.gameUI.setPlayerHealthPercent(index, player.getHealth() / player.getMaxHealth()));
+            player.onAmmoChanged.add((ammo) => this.gameUI.setPlayerAmmo(index, ammo));
+            this.gameUI.setPlayerAmmo(index, player.getAmmo());
         });
         /* Select counts as held at the start, so the press that chose the session does not select a character; this
            keeps the session's start independent of the local devices. */
@@ -836,6 +838,7 @@ export class Game {
         this.players.forEach((player, i) => {
             player.setPalette(this.session.players[i].palette);
             player.setVisible(inGame);
+            this.gameUI.setPlayerReload(i, player.isReloading(), player.getReloadFraction(), elapsed, player.getReloadMeter());
         });
         const menu = this.menu;
         if (menu instanceof CharacterSelectMenu){

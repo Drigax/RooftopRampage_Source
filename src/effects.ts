@@ -87,6 +87,59 @@ export class Effects {
         });
     }
 
+    /* Placeholder dust plume for a landing at POSITION: five grey puffs that spread along the floor, rise a little and
+       fade over 0.4 s. */
+    public dustPlume(position: Vector3): void {
+        const duration = 0.4;
+        const color = new Color3(0.75, 0.72, 0.68);
+        const puffs = [-2, -1, 0, 1, 2].map((i) => {
+            const puff = this._createMesh(MeshBuilder.CreateDisc("DustPuff", { radius: 0.08, tessellation: 12 }, this._scene), color);
+            puff.position.copyFrom(position).addInPlaceFromFloats(i * 0.05, 0.05, -0.35);
+            return { puff, dx: i * 0.35, dy: 0.25 - Math.abs(i) * 0.06 };
+        });
+        let time = 0;
+        this._effects.push({
+            update: (elapsed) => {
+                time += elapsed;
+                const t = Math.min(time / duration, 1);
+                puffs.forEach(({ puff, dx, dy }) => {
+                    puff.position.x += dx * elapsed;
+                    puff.position.y += dy * elapsed;
+                    puff.scaling.setAll(1 + 1.5 * t);
+                    puff.visibility = 0.8 * (1 - t);
+                });
+                if (t >= 1) {
+                    puffs.forEach(({ puff }) => puff.dispose(false, true));
+                    return false;
+                }
+                return true;
+            }
+        });
+    }
+
+    /* Placeholder spent shell from a gun at POSITION: a small brass box thrown up and backward (away from the facing,
+       FLIPPED when facing -X) that spins, falls and disappears after 0.6 s. */
+    public shellEject(position: Vector3, flipped: boolean): void {
+        const duration = 0.6;
+        const shell = this._createMesh(MeshBuilder.CreateBox("Shell", { width: 0.05, height: 0.025, depth: 0.025 }, this._scene), new Color3(0.95, 0.75, 0.2));
+        shell.position.copyFrom(position).addInPlaceFromFloats(0, 0, -0.35);
+        const velocity = new Vector3(flipped ? 1.2 : -1.2, 2.2, 0);
+        let time = 0;
+        this._effects.push({
+            update: (elapsed) => {
+                time += elapsed;
+                velocity.y -= 9 * elapsed;
+                shell.position.addInPlace(velocity.scale(elapsed));
+                shell.rotation.z += (flipped ? -14 : 14) * elapsed;
+                if (time >= duration) {
+                    shell.dispose(false, true);
+                    return false;
+                }
+                return true;
+            }
+        });
+    }
+
     /* Shakes the camera by up to MAGNITUDE units for DURATION seconds, easing out. */
     public shake(duration: number, magnitude: number): void {
         if (!this._cameraRest) {

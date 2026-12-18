@@ -16,6 +16,7 @@ import { PostProcess } from "@babylonjs/core/PostProcesses"
 import { ShaderLanguage } from "@babylonjs/core/Materials/shaderLanguage"
 import { CRT_SHADER_NAME } from "./shaders/crt"
 import { Scene } from "@babylonjs/core/scene"
+import { TransformNode } from "@babylonjs/core/Meshes"
 import { VirtualJoystick, Observable } from "@babylonjs/core/Misc"
 import { Vector2, Vector3 } from "@babylonjs/core/Maths"
 
@@ -35,6 +36,15 @@ export class GameUI {
     /* Per player: one pip per stock, filled while the stock remains, and the session's win count. */
     private _stockPips: Rectangle[][] = [];
     private _scoreLabels: TextBlock[] = [];
+    /* Per player: one placeholder box per bullet at the inner end of the row under the health bar; loaded boxes are
+       yellow, spent ones brown. */
+    private _ammoPips: Rectangle[][] = [];
+    private static readonly AMMO_LOADED = "#f2c230";
+    private static readonly AMMO_SPENT = "#4a2e14";
+    /* Per player: shown in place of the ammo boxes while reloading, a bar filling with reload progress behind
+       "RELOADING..." letters that hop in a wave. */
+    private _reloadPanels: { panel: Rectangle, ammoRow: StackPanel, fill: Rectangle, letters: TextBlock[], time: number,
+        meterDots: StackPanel, dots: TextBlock[] }[] = [];
     /* Session menu screens (src/menuScreens.ts). */
     postGameScreen: PostGameScreen;
     pauseScreen: PauseScreen;
@@ -448,8 +458,10 @@ export class GameUI {
         this._player2HealthBarFill.zIndex = 1
         this._playerHealthBarGrid.addControl(this._player2HealthBarFill, 1, 3);
 
-        /* stocks and wins under each health bar */
+        /* Stocks and wins under each health bar, mirrored for player 2: pips then wins on the left, wins then pips on
+           the right. Pips empty from the inner end, toward the middle of the screen. */
         [1, 3].forEach((column, player) => {
+            const mirrored = player === 1;
             const row = new StackPanel("Player" + (player + 1) + "StockRow");
             row.isVertical = false;
             row.height = "100%";
@@ -462,22 +474,113 @@ export class GameUI {
                 pip.thickness = 2;
                 pip.color = "black";
                 pip.background = color;
-                pip.paddingRight = "4px";
+                if (mirrored) {
+                    pip.paddingLeft = "4px";
+                } else {
+                    pip.paddingRight = "4px";
+                }
                 pip.width = "18px";
                 pips.push(pip);
-                row.addControl(pip);
             }
             const score = new TextBlock("Player" + (player + 1) + "Score", "WINS 0");
             score.width = "120px";
             score.fontFamily = "PressStart2P";
             score.fontSize = 12;
             score.color = "black";
-            score.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
-            score.paddingLeft = "8px";
-            row.addControl(score);
+            if (mirrored) {
+                score.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_RIGHT;
+                score.paddingRight = "8px";
+                row.addControl(score);
+                [...pips].reverse().forEach((pip) => row.addControl(pip));
+            } else {
+                score.textHorizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+                score.paddingLeft = "8px";
+                pips.forEach((pip) => row.addControl(pip));
+                row.addControl(score);
+            }
             this._playerHealthBarGrid.addControl(row, 2, column);
             this._stockPips.push(pips);
             this._scoreLabels.push(score);
+            const ammoRow = new StackPanel("Player" + (player + 1) + "AmmoRow");
+            ammoRow.isVertical = false;
+            ammoRow.height = "100%";
+            ammoRow.horizontalAlignment = mirrored ? Control.HORIZONTAL_ALIGNMENT_LEFT : Control.HORIZONTAL_ALIGNMENT_RIGHT;
+            const ammoPips: Rectangle[] = [];
+            for (let round = 0; round < Player.MAX_AMMO; round++) {
+                const pip = new Rectangle("Player" + (player + 1) + "AmmoPip" + round);
+                pip.height = "14px";
+                pip.width = "12px";
+                pip.thickness = 2;
+                pip.color = "black";
+                pip.background = GameUI.AMMO_LOADED;
+                if (mirrored) {
+                    pip.paddingLeft = "3px";
+                } else {
+                    pip.paddingRight = "3px";
+                }
+                ammoPips.push(pip);
+            }
+            /* Spent rounds empty from the end nearer the middle of the screen, as the stock pips do. */
+            (mirrored ? [...ammoPips].reverse() : ammoPips).forEach((pip) => ammoRow.addControl(pip));
+            this._playerHealthBarGrid.addControl(ammoRow, 2, column);
+            this._ammoPips.push(ammoPips);
+            this._battleUiControls.push(ammoRow, ...ammoPips);
+
+            const reloadPanel = new Rectangle("Player" + (player + 1) + "ReloadPanel");
+            reloadPanel.width = "150px";
+            reloadPanel.height = "18px";
+            reloadPanel.thickness = 2;
+            reloadPanel.color = "black";
+            reloadPanel.background = GameUI.AMMO_SPENT;
+            reloadPanel.horizontalAlignment = ammoRow.horizontalAlignment;
+            reloadPanel.isVisible = false;
+            reloadPanel.clipChildren = false;
+            reloadPanel.clipContent = false;
+            const fill = new Rectangle("Player" + (player + 1) + "ReloadFill");
+            fill.thickness = 0;
+            fill.background = GameUI.AMMO_LOADED;
+            fill.width = "0%";
+            fill.horizontalAlignment = Control.HORIZONTAL_ALIGNMENT_LEFT;
+            reloadPanel.addControl(fill);
+            const word = new StackPanel("Player" + (player + 1) + "ReloadWord");
+            word.isVertical = false;
+            word.clipChildren = false;
+            word.clipContent = false;
+            const letters = "RELOADING...".split("").map((ch, i) => {
+                const letter = new TextBlock("Player" + (player + 1) + "ReloadLetter" + i, ch);
+                letter.width = "11px";
+                letter.fontFamily = "PressStart2P";
+                letter.fontSize = 9;
+                letter.color = "black";
+                letter.clipContent = false;
+                /* Letters rest on the bottom of the bar, inside its border, and hop up from there. */
+                letter.textVerticalAlignment = Control.VERTICAL_ALIGNMENT_BOTTOM;
+                letter.paddingBottom = "2px";
+                word.addControl(letter);
+                return letter;
+            });
+            reloadPanel.addControl(word);
+            this._playerHealthBarGrid.addControl(reloadPanel, 2, column);
+            /* Three dots inside the radial meter over the player's head, hopping in the same wave as the panel's letters. */
+            const meterDots = new StackPanel("Player" + (player + 1) + "MeterDots");
+            meterDots.isVertical = false;
+            meterDots.width = "18px";
+            meterDots.height = "14px";
+            meterDots.clipChildren = false;
+            meterDots.isVisible = false;
+            const dots = [0, 1, 2].map((i) => {
+                const dot = new TextBlock("Player" + (player + 1) + "MeterDot" + i, ".");
+                dot.width = "6px";
+                dot.fontFamily = "PressStart2P";
+                dot.fontSize = 8;
+                dot.color = "white";
+                dot.outlineColor = "black";
+                dot.outlineWidth = 2;
+                meterDots.addControl(dot);
+                return dot;
+            });
+            this._guiOverlayTexture.addControl(meterDots);
+            this._reloadPanels.push({ panel: reloadPanel, ammoRow, fill, letters, time: 0, meterDots, dots });
             this._battleUiControls.push(row, ...pips, score);
         });
 
@@ -505,6 +608,42 @@ export class GameUI {
     public showBattleUi(): void {
         this.hideGui();
         this.showControls(this._battleUiControls);
+    }
+
+    /* While RELOADING, replaces PLAYER's ammo boxes with the reload panel, filled to FRACTION, and hops its letters
+       ELAPSED seconds further along their wave; otherwise shows the boxes. Presentation only. */
+    public setPlayerReload(player: number, reloading: boolean, fraction: number, elapsed: number, meter: TransformNode | null): void {
+        const reload = this._reloadPanels[player];
+        if (!reload) {
+            return;
+        }
+        const battleShown = this._playerHealthBarGrid.isVisible;
+        reload.panel.isVisible = battleShown && reloading;
+        reload.ammoRow.isVisible = battleShown && !reloading;
+        reload.meterDots.isVisible = battleShown && reloading && !!meter;
+        reload.dots.forEach((dot) => { dot.isVisible = reload.meterDots.isVisible; });
+        if (meter && reload.meterDots.linkedMesh !== meter) {
+            reload.meterDots.linkWithMesh(meter);
+        }
+        if (!reloading) {
+            reload.time = 0;
+            return;
+        }
+        reload.time += elapsed;
+        reload.fill.width = Math.round(Math.min(1, fraction) * 100) + "%";
+        reload.letters.forEach((letter, i) => {
+            letter.top = Math.round(Math.min(0, Math.sin(reload.time * 10 - i * 0.6)) * 6) + "px";
+        });
+        reload.dots.forEach((dot, i) => {
+            dot.top = Math.round(Math.min(0, Math.sin(reload.time * 10 - i * 0.6)) * 3) + "px";
+        });
+    }
+
+    /* Shows PLAYER's first AMMO boxes as loaded and the rest as spent. */
+    public setPlayerAmmo(player: number, ammo: number): void {
+        (this._ammoPips[player] || []).forEach((pip, round) => {
+            pip.background = round < ammo ? GameUI.AMMO_LOADED : GameUI.AMMO_SPENT;
+        });
     }
 
     /* Fills PLAYER's first STOCKS pips and empties the rest. */

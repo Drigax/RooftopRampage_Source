@@ -88,7 +88,8 @@ export class CpuPlayer extends Player{
             this._currentAnimation == this._crouchShootGunAttack)){
             return;
         }
-        if (this._currentAnimation === this._drawGunAnimation || this._currentAnimation === this._holsterGunAnimation){
+        if (this._currentAnimation === this._drawGunAnimation || this._currentAnimation === this._holsterGunAnimation
+            || this._currentAnimation === this._reloadAnimation){
             return;
         }
 
