@@ -251,6 +251,14 @@ h2 {
     color: var(--navy);
 }
 .toggle button:focus-visible { outline: 4px solid var(--pink); outline-offset: 4px; }
+/* Planned fighters: shown in the roster, not selectable yet. */
+.toggle button:disabled,
+.toggle button:disabled:hover {
+    background: var(--ink);
+    color: var(--gray);
+    cursor: not-allowed;
+    box-shadow: 0 0 0 4px var(--gray);
+}
 
 section.moves { margin-bottom: 40px; }
 .section-title {
@@ -467,8 +475,14 @@ section.moves { margin-bottom: 40px; }
         </div>
         <div class="toggle" role="group" aria-label="Fighter">
             <span class="toggle-label">FIGHTER</span>
-            <button type="button" data-fighter="0">P1</button>
-            <button type="button" data-fighter="1">P2</button>
+            <button type="button" aria-pressed="true">GUNMAN</button>
+            <button type="button" disabled title="Planned fighter">SWORDSWOMAN</button>
+            <button type="button" disabled title="Planned fighter">BOWYER</button>
+        </div>
+        <div class="toggle" role="group" aria-label="Palette">
+            <span class="toggle-label">PALETTE</span>
+            <button type="button" data-fighter="0">1</button>
+            <button type="button" data-fighter="1">2</button>
         </div>
     </div>
 
@@ -550,27 +564,27 @@ section.moves { margin-bottom: 40px; }
         kb: {
             move: key("A") + key("D"), up: key("W"), down: key("S"), toward: key("A") + '<span class="op">/</span>' + key("D"),
             jump: key("SPACE", true), dash: key("SHIFT", true),
-            light: key("J"), heavy: key("K"), gun: key("L")
+            light: key("J"), medium: key("K"), heavy: key("L")
         },
         xbox: Object.assign({}, padDirs, {
             jump: face("s", "#00e436", "A", "A", "#1d2b53"),
-            gun: face("e", "#ff004d", "B", "B"),
+            heavy: face("e", "#ff004d", "B", "B"),
             light: face("w", "#29adff", "X", "X", "#1d2b53"),
-            heavy: face("n", "#ffec27", "Y", "Y", "#1d2b53"),
+            medium: face("n", "#ffec27", "Y", "Y", "#1d2b53"),
             dash: shoulder("RB")
         }),
         ps: Object.assign({}, padDirs, {
             jump: face("s", "#29adff", PS_GLYPHS.cross, "Cross", "#fff1e8"),
-            gun: face("e", "#ff004d", PS_GLYPHS.circle, "Circle"),
+            heavy: face("e", "#ff004d", PS_GLYPHS.circle, "Circle"),
             light: face("w", "#ff77a8", PS_GLYPHS.square, "Square"),
-            heavy: face("n", "#00e436", PS_GLYPHS.triangle, "Triangle", "#1d2b53"),
+            medium: face("n", "#00e436", PS_GLYPHS.triangle, "Triangle", "#1d2b53"),
             dash: shoulder("R1")
         }),
         ns: Object.assign({}, padDirs, {
             jump: face("s", "#5f574f", "B", "B"),
-            gun: face("e", "#5f574f", "A", "A"),
+            heavy: face("e", "#5f574f", "A", "A"),
             light: face("w", "#5f574f", "Y", "Y"),
-            heavy: face("n", "#5f574f", "X", "X"),
+            medium: face("n", "#5f574f", "X", "X"),
             dash: shoulder("R")
         })
     };
@@ -578,7 +592,15 @@ section.moves { margin-bottom: 40px; }
     /* Animation steps: f = [from, to] frame range, ms per frame, rep = repeats,
        y = [start, end] lift in sprite pixels, x = [start, end] offset, scroll = floor speed. */
     function idle(n) { return { f: [0, 17], n: n, ms: 100 }; }
-    function idleGun(n) { return { f: [127, 144], n: n, ms: 100 }; }
+    /* Grounded shot: draw the gun, fire, holster in reverse. */
+    function drawShot(cells) {
+        return [idle(6), { f: [251, 255], ms: 33 }, { f: cells, ms: 50 }, { f: [255, 251], ms: 33 }, idle(4)];
+    }
+    /* Air shot: rise, fire, fall and land. */
+    function airShot(cells) {
+        return [idle(4), { f: [29, 36], ms: 80, y: [0, 20], ease: "out" }, { f: cells, ms: 50, y: [20, 18] },
+                { f: [42, 48], ms: 80, y: [18, 0], ease: "in" }, { f: [67, 70], ms: 100 }];
+    }
 
     var SECTIONS = [
         {
@@ -586,9 +608,9 @@ section.moves { margin-bottom: 40px; }
             moves: [
                 { name: "RUN", input: [["move"]], desc: "Run across the rooftop.",
                   anim: [{ f: [18, 27], ms: 100, rep: 3, scroll: 1 }] },
-                { name: "JUMP", input: [["jump"]], desc: "Leap into the air. Attack while airborne for air moves.",
+                { name: "JUMP", input: [["jump"]], desc: "Leap into the air. Hold up to jump higher. Attack while airborne for air moves.",
                   anim: [idle(6), { f: [29, 36], ms: 100, y: [0, 22], ease: "out" }, { f: [37, 48], ms: 80, y: [22, 0], ease: "in" }, { f: [67, 70], ms: 100 }] },
-                { name: "DASH", input: [["dash"]], desc: "Burst forward in a quick dash.",
+                { name: "DASH", input: [["dash"]], desc: "Burst forward in a quick dash. Attacks pass through you while dashing.",
                   anim: [idle(8), { f: [71, 77], ms: 100, scroll: 4 }] },
                 { name: "WALL RUN", state: "IN AIR", input: [["toward"]], desc: "Jump at a wall and hold toward it to run up. Once per jump.",
                   wall: true,
@@ -604,31 +626,37 @@ section.moves { margin-bottom: 40px; }
             moves: [
                 { name: "LIGHT COMBO", input: [["light"]], desc: "Jab, jab, then hold to rapid-jab. Let go for the finisher.",
                   anim: [idle(5), { f: [79, 82], ms: 50 }, { f: [83, 87], ms: 50 }, { f: [88, 93], ms: 50, rep: 3 }, { f: [93, 107], ms: 50, scroll: 2 }] },
-                { name: "HEAVY ATTACK", input: [["heavy"]], desc: "A slow, powerful strike.",
+                { name: "HEAVY KICK", input: [["medium"]], desc: "A slow, powerful kick.",
                   anim: [idle(8), { f: [115, 124], ms: 50 }, idle(2)] },
-                { name: "LAUNCHER", input: [["up", "heavy"]], desc: "Rising kick that launches the enemy upward.",
+                { name: "LAUNCHER", input: [["down", "medium"]], desc: "Rising kick that launches the enemy upward. Shrugs off hits until it connects.",
                   anim: [idle(8), { f: [109, 114], ms: 50, y: [0, 4] }, { f: [114, 114], ms: 200, y: [4, 0] }] },
                 { name: "JUMP KICK", state: "IN AIR", input: [["light"]], desc: "Flying kick while airborne.",
                   anim: [idle(4), { f: [29, 36], ms: 80, y: [0, 20], ease: "out" }, { f: [49, 57], ms: 50, y: [20, 18] }, { f: [42, 48], ms: 80, y: [18, 0], ease: "in" }, { f: [67, 70], ms: 100 }] },
-                { name: "DIVE KICK", state: "IN AIR", input: [["heavy"]], desc: "Slam down at an angle from the air.",
+                { name: "SPIN KICK", state: "IN AIR", input: [["medium"]], desc: "Spinning kick that hits in front and behind.",
+                  anim: [idle(4), { f: [29, 36], ms: 80, y: [0, 20], ease: "out" }, { f: [115, 124], ms: 50, y: [20, 16] }, { f: [42, 48], ms: 80, y: [16, 0], ease: "in" }, { f: [67, 70], ms: 100 }] },
+                { name: "FLIP KICK", state: "IN AIR", input: [["up", "medium"]], desc: "Flip that sweeps a kick from below you, around the front, to behind your head.",
+                  anim: [idle(4), { f: [29, 36], ms: 80, y: [0, 20], ease: "out" }, { f: [49, 57], ms: 40, y: [20, 18] }, { f: [42, 48], ms: 80, y: [18, 0], ease: "in" }, { f: [67, 70], ms: 100 }] },
+                { name: "DIVE KICK", state: "IN AIR", input: [["down", "medium"]], desc: "Slam down at an angle from the air.",
                   anim: [idle(4), { f: [29, 36], ms: 80, y: [0, 22], ease: "out" }, { f: [58, 66], ms: 50, y: [22, 0], scroll: 3 }, { f: [67, 70], ms: 100 }] }
             ]
         },
         {
             title: "GUN", accent: "#00e436", sky: ["#00b543", "#00e436"],
             moves: [
-                { name: "DRAW / HOLSTER", input: [["gun"]], desc: "Pull the gun or put it away. Only on the ground.",
-                  anim: [idle(8), { f: [251, 255], ms: 33 }, { f: [255, 255], ms: 200 }, idleGun(10), { f: [255, 251], ms: 33 }, { f: [251, 251], ms: 200 }] },
-                { name: "SHOOT", input: [["light"], ["heavy"]], desc: "Fire straight ahead.",
-                  anim: [idleGun(6), { f: [188, 199], ms: 100 }] },
-                { name: "SHOOT UP", input: [["up", "light"]], desc: "Fire diagonally upward.",
-                  anim: [idleGun(6), { f: [200, 211], ms: 100 }] },
-                { name: "AIR SHOT", state: "IN AIR", input: [["light"], ["heavy"]], desc: "Fire straight ahead mid-jump.",
-                  anim: [idleGun(4), { f: [156, 163], ms: 80, y: [0, 20], ease: "out" }, { f: [212, 223], ms: 70, y: [20, 18] }, { f: [168, 175], ms: 80, y: [18, 0], ease: "in" }, { f: [176, 180], ms: 100 }] },
-                { name: "AIR SHOT UP", state: "IN AIR", input: [["up", "light"]], desc: "Fire diagonally upward mid-jump.",
-                  anim: [idleGun(4), { f: [156, 163], ms: 80, y: [0, 20], ease: "out" }, { f: [224, 235], ms: 70, y: [20, 18] }, { f: [168, 175], ms: 80, y: [18, 0], ease: "in" }, { f: [176, 180], ms: 100 }] },
-                { name: "AIR SHOT DOWN", state: "IN AIR", input: [["down", "light"]], desc: "Fire diagonally downward mid-jump.",
-                  anim: [idleGun(4), { f: [156, 163], ms: 80, y: [0, 20], ease: "out" }, { f: [236, 247], ms: 70, y: [20, 18] }, { f: [168, 175], ms: 80, y: [18, 0], ease: "in" }, { f: [176, 180], ms: 100 }] }
+                { name: "SHOOT", input: [["heavy"]], desc: "Draw, fire a bullet straight ahead, and holster. The gun holds 6 bullets.",
+                  anim: drawShot([188, 199]) },
+                { name: "SHOOT UP", input: [["up", "heavy"]], desc: "Fire a bullet 20&deg; upward.",
+                  anim: drawShot([202, 211]) },
+                { name: "CROUCH SHOT", input: [["down", "heavy"]], desc: "Fire a low bullet straight ahead.",
+                  anim: drawShot([188, 199]) },
+                { name: "AIR SHOT", state: "IN AIR", input: [["heavy"]], desc: "Fire straight ahead mid-jump.",
+                  anim: airShot([212, 223]) },
+                { name: "AIR SHOT UP", state: "IN AIR", input: [["up", "heavy"]], desc: "Fire 20&deg; upward mid-jump.",
+                  anim: airShot([226, 235]) },
+                { name: "AIR SHOT DOWN", state: "IN AIR", input: [["down", "heavy"]], desc: "Fire 20&deg; downward mid-jump.",
+                  anim: airShot([238, 247]) },
+                { name: "RELOAD", state: "EMPTY", input: [["heavy"]], desc: "With the gun empty, press heavy on the ground to reload all 6 bullets. A dash cancels the reload; the next one picks up where it stopped.",
+                  anim: [idle(18)] }
             ]
         }
     ];
