@@ -239,7 +239,7 @@ const groundedShot = (from, to) => [...range(251, 255), ...range(from, to), ...r
         process.exit(1);
     }
     const server = await serve(buildDir);
-    const url = `http://127.0.0.1:${server.address().port}/?renderer=webgl`;
+    const url = `http://127.0.0.1:${server.address().port}/?renderer=webgl&mm=off`;
     const browser = await chromium.launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
     const failures = [];
     const check = (ok, message) => { if (!ok) failures.push(message); };

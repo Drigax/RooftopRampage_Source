@@ -3,6 +3,17 @@ const fs = require('fs');
 const HtmlWebpackPlugin = require('html-webpack-plugin');
 const CopyWebpackPlugin = require('copy-webpack-plugin');
 const { DefinePlugin } = require('webpack');
+const { execSync } = require('child_process');
+
+/* The commit the build is made from, or "dev" outside a git checkout: the matchmaking server pairs only peers of
+   one build, since both must run the same simulation. */
+function netBuild() {
+    try {
+        return execSync('git rev-parse --short=12 HEAD', { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+    } catch {
+        return 'dev';
+    }
+}
 const appDirectory = fs.realpathSync(process.cwd());
 
 module.exports = (env, argv) => ({
@@ -44,7 +55,8 @@ module.exports = (env, argv) => ({
         /* Debug and test hooks: in development builds and in `--env debug` builds (npm run build:test), never in the
            production build. */
         new DefinePlugin({
-            DEBUG_HOOKS: JSON.stringify(argv.mode !== 'production' || !!(env && env.debug))
+            DEBUG_HOOKS: JSON.stringify(argv.mode !== 'production' || !!(env && env.debug)),
+            NET_BUILD: JSON.stringify(netBuild())
         }),
         new CopyWebpackPlugin({ //uncomment for for production build.
             patterns: [

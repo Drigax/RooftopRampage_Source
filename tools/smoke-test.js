@@ -110,7 +110,7 @@ function emulateGamepad(presentAtLoad) {
             if (m.type() === "warning" && AUDIO_FAILURE_WARNINGS.some((re) => re.test(m.text()))) fail(`audio: ${m.text()}`);
         });
         if (initScript) await page.addInitScript(initScript);
-        await page.goto(renderer === "webgl" ? url + "?renderer=webgl" : url, { waitUntil: "load" });
+        await page.goto(url + (renderer === "webgl" ? "?renderer=webgl&mm=off" : "?mm=off"), { waitUntil: "load" });
         await page.waitForTimeout(LOAD_WAIT_MS);
         const canvas = page.locator("#renderCanvas");
         const used = await canvas.getAttribute("data-renderer");
@@ -165,7 +165,7 @@ function emulateGamepad(presentAtLoad) {
         const sessionInMenu = await page.evaluate(() => window.rooftopRampage.getSession());
         if (sessionInMenu !== null) fail(`session: expected none in the menu, got ${JSON.stringify(sessionInMenu)}`);
         const box = await canvas.boundingBox();
-        await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.63);
+        await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.73);
         await waitForChange("One Player click", menu, name("3-character-select"));
         /* Character select, then level select when player 1 is the picker (the CPU picks at once otherwise). */
         let openMenu = await getMenu();
@@ -350,7 +350,7 @@ function emulateGamepad(presentAtLoad) {
         await page.keyboard.press("Enter");
         const menu = await waitForChange("key press on title", title, name("2-menu"));
         const box = await canvas.boundingBox();
-        await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.73);
+        await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.83);
         await waitForChange("Two Players click", menu, name("3-character-select"));
         let m = await getMenu();
         expect("character select opens on the gunman", m?.screen === "characterSelect" && m.choices.every((c) => c.hovered === 0)

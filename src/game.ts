@@ -29,6 +29,7 @@ import { createAudioEngine, loadSound } from "./audio";
 import { setupPlayMode } from "./playMode";
 import { NetplaySession } from "./net/netplay";
 import { BridgeTransport } from "./net/bridgeTransport";
+import { OnlineLobby, OnlineMatch, DEFAULT_MATCHMAKING_URL } from "./net/onlineMatch";
 import type { TransportAdapter } from "rollback-netcode";
 
 /* Where a session is. The simulation moves it on; the view shows the matching screen. */
@@ -143,6 +144,15 @@ export class Game {
     simPaused = false;
     /* The netplay session in progress; while set it runs the simulation in place of the fixed-step loop. */
     netplay: NetplaySession | null = null;
+    /* How the last netplay session ended: "exit" (a player chose Exit, confirmed on both peers), "left", "dropped",
+       "disconnected" or "timeout", with the first simulation tick of the ended state for an exit. */
+    lastNetplayEnd: { reason: string, endedSimTick: number | null } | null = null;
+    private _pageHideHooked = false;
+    /* The connection to the matchmaking server, or null when online play is off. */
+    lobby: OnlineLobby | null = null;
+    /* Counts online attempts, so a cancelled attempt's late failure does not show; and aborts the one connecting. */
+    private _onlineAttempt = 0;
+    private _abortOnline: (() => void) | null = null;
     /* Simulation ticks since the session started. */
     simTick = 0;
     /* State of the simulation's random number generator (mulberry32), seeded when the session starts; the first level
@@ -226,6 +236,13 @@ export class Game {
         this.initializeCamera();
         this.effects = new Effects(gameScene, this.mainCamera, Game.DEFAULT_LAYER);
         this.gameUI = new GameUI(this);
+        /* ?mm=<url> picks the matchmaking server and ?mm=off turns online play off. */
+        const mm = new URLSearchParams(window.location.search).get("mm");
+        if (mm !== "off") {
+            this.lobby = new OnlineLobby(mm || DEFAULT_MATCHMAKING_URL, NET_BUILD);
+            this.lobby.onChange = () => this.gameUI.setOnlineAvailability(this.lobby.available, this.lobby.online, this.lobby.searching);
+            this.lobby.start();
+        }
 
         this.deviceSourceManager.onDeviceConnectedObservable.add((device) => {
             (device as DeviceSource<any>).onInputChangedObservable.add((event) => {
@@ -252,6 +269,9 @@ export class Game {
             if (this.netplay) {
                 this._accumulator = 0;
                 this.netplay.advance(elapsed);
+                if (this.netplay?.readyToFinish()) {
+                    this.finishNetplaySession("exit");
+                }
             }
             while (!this.netplay && !this.simPaused && this._accumulator >= Player.TICK) {
                 this._accumulator -= Player.TICK;
@@ -667,7 +687,8 @@ export class Game {
        local device drives the local slot; INPUT_SOURCE, when given, replaces it (scripted input for tests). Resolves
        when play starts on this peer. */
     public beginNetplaySession(options: { seed: number, host: boolean, transport: TransportAdapter, localId: string, remoteId: string,
-                                          inputSource?: () => PlayerInput | undefined, config?: object }): Promise<void> {
+                                          inputSource?: () => PlayerInput | undefined, config?: object, silenceTimeoutMs?: number,
+                                          keepSentInputs?: boolean, resendAfterResync?: boolean, beforeStep?: () => void }): Promise<void> {
         this.endNetplaySession();
         const localSlot = options.host ? 0 : 1;
         this.beginSession(2, options.seed, localSlot);
@@ -680,15 +701,122 @@ export class Game {
             remoteId: options.remoteId,
             host: options.host,
             inputSource: options.inputSource ?? (() => this.sampleInputs()[localSlot]),
-            config: options.config
+            config: options.config,
+            silenceTimeoutMs: options.silenceTimeoutMs,
+            keepSentInputs: options.keepSentInputs,
+            resendAfterResync: options.resendAfterResync,
+            beforeStep: options.beforeStep
         });
+        this.lastNetplayEnd = null;
+        if (!this._pageHideHooked) {
+            /* A closing tab tells the opponent it left, so they need not wait for the silence timeout. */
+            this._pageHideHooked = true;
+            window.addEventListener("pagehide", () => { if (this.netplay) this.endNetplaySession(); });
+        }
+        /* A remote that goes once both peers' states have ended is the end of an Exit; anything else ends the session
+           early. */
+        this.netplay.onEnded = (reason) => this.finishNetplaySession(this.isSessionEnded() && (this.netplay.remoteEnded || this.netplay.sessionEndConfirmed()) ? "exit" : reason);
         return this.netplay.start();
     }
 
-    /* Leaves the netplay session, if any; the fixed-step loop takes over again. */
-    public endNetplaySession(): void {
-        this.netplay?.dispose();
+    /* The main menu's notice after a netplay session ends early, by end reason. */
+    private static readonly NETPLAY_END_NOTICES: Record<string, string> = {
+        left: "OPPONENT LEFT", disconnected: "CONNECTION LOST", timeout: "CONNECTION TIMED OUT", dropped: "CONNECTION LOST"
+    };
+
+    /* Whether the session in progress has ended (a player chose Exit). */
+    public isSessionEnded(): boolean {
+        return this.phase === SessionPhase.Ended;
+    }
+
+    /* Ends the netplay session for REASON and returns to the main menu. */
+    private finishNetplaySession(reason: string): void {
+        const netplay = this.netplay;
+        if (!netplay) {
+            return;
+        }
+        this.lastNetplayEnd = { reason, endedSimTick: reason === "exit" ? netplay.endedSimTick : null };
+        this.gameUI.setMainMenuNotice(Game.NETPLAY_END_NOTICES[reason] ?? "");
         this.netplay = null;
+        netplay.dispose();
+        if (this.session) {
+            this.endBattle();
+        }
+    }
+
+    /* Leaves the netplay session, if any, with reason "local", and returns to the main menu. */
+    public endNetplaySession(): void {
+        this.finishNetplaySession("local");
+    }
+
+    /* Finds an opponent through the lobby's matchmaking server, connects to them over WebRTC and starts the netplay
+       session. Resolves once play starts; rejects, back at the main menu, when the server is offline, the search is
+       cancelled, the opponent leaves or the connection fails first. ONSTATUS reports "searching", "matched" and
+       "playing". The other options are beginNetplaySession's. */
+    public async startOnlineMatch(options: { onStatus?: (status: string) => void, inputSource?: () => PlayerInput | undefined,
+                                             silenceTimeoutMs?: number, beforeStep?: () => void } = {}): Promise<OnlineMatch> {
+        const lobby = this.lobby;
+        if (!lobby) {
+            throw new Error("Online play is off");
+        }
+        const online = await lobby.findMatch(options.onStatus);
+        const client = lobby.client;
+        const failed = new Promise<never>((_, reject) => {
+            this._abortOnline = () => reject(new Error("Cancelled"));
+            if (!client) return;
+            client.onPeerLeft = () => reject(new Error("The opponent left before the game started"));
+            client.onMatchFailed = () => reject(new Error("Could not connect to the opponent"));
+        });
+        try {
+            await Promise.race([
+                this.beginNetplaySession({ seed: online.seed, host: online.host, transport: online.transport, localId: online.localId,
+                    remoteId: online.remoteId, inputSource: options.inputSource, silenceTimeoutMs: options.silenceTimeoutMs,
+                    beforeStep: options.beforeStep }),
+                failed
+            ]);
+        } catch (error) {
+            this.finishNetplaySession("failed");
+            online.abandon();
+            throw error;
+        } finally {
+            this._abortOnline = null;
+            if (client) {
+                client.onPeerLeft = null;
+                client.onMatchFailed = null;
+            }
+        }
+        online.connected();
+        options.onStatus?.("playing");
+        return online;
+    }
+
+    /* The Online button: shows the online screen and searches; the screen follows the search, and a failure shows its
+       reason there. */
+    public startOnline(): void {
+        if (!this.lobby?.available || this.players.length !== 1) {
+            return;
+        }
+        const attempt = ++this._onlineAttempt;
+        this.gameUI.showOnlineScreen();
+        this.startOnlineMatch({ onStatus: (status) => this.gameUI.setOnlineStatus(status, this.lobby.online, this.lobby.searching) })
+            .then(() => this.gameUI.hideOnlineScreen())
+            .catch((error) => {
+                if (attempt !== this._onlineAttempt) return;
+                this.gameUI.showOnlineScreen();
+                this.gameUI.showOnlineFailed(String(error?.message || error));
+            });
+    }
+
+    /* The online screen's Cancel or Back: ends the search or the connection attempt and returns to the main menu. */
+    public cancelOnline(): void {
+        this._onlineAttempt++;
+        if (this._abortOnline) {
+            this._abortOnline();
+        } else {
+            this.lobby?.cancel();
+        }
+        this.gameUI.hideOnlineScreen();
+        this.gameUI.showMainMenu();
     }
 
     /* Starts RECORDING from its start and plays it in real time, its input frames in place of the devices; the screens
@@ -854,7 +982,8 @@ export class Game {
        it. A rollback can move the session back a phase, and the next sync shows that phase again. Netplay presents an
        ended session only from a confirmed tick, since ending tears the session down. */
     private syncView(elapsed: number): void {
-        if (!this.session){
+        /* A netplay session shows nothing until play starts; the online screen shows the connection meanwhile. */
+        if (!this.session || (this.netplay && !this.netplay.playing && !this.netplay.ended)){
             return;
         }
         if (this._presentedPhase !== this.phase || this._presentedSerial !== this.phaseSerial){
@@ -913,7 +1042,10 @@ export class Game {
                 this.gameUI.showPause(this.session, menu as PauseMenu);
                 break;
             case SessionPhase.Ended:
-                this.endBattle();
+                /* Netplay ends the session once the ended state is confirmed (finishNetplaySession). */
+                if (!this.netplay) {
+                    this.endBattle();
+                }
                 break;
         }
     }
@@ -1173,10 +1305,20 @@ createRenderEngine(canvas).then((engine) => {
         } : null,
         /* Netplay over a test bridge, for tools/netplay-check.js: messages leave through window.rrNetSend (a harness
            binding that relays them to the other page) and arrive through deliver. The local player plays scripted
-           input from INPUT_SEED: stick and button patterns held 6 to 30 ticks, with Confirm on light or jump presses. */
+           input from INPUT_SEED: stick and button patterns held 6 to 30 ticks, with Confirm on light or jump presses.
+           startBridge options beyond the session's own:
+             knockoutFromTick  from this simulation tick, player 2 is knocked out on every battle tick, so the battle
+                               ends on the same tick on both peers
+             exitOnPostGame    on the post-game menu this player moves down twice and confirms, choosing Exit; the
+                               other player's input is idle there */
         net: (() => {
             let bridge: BridgeTransport | null = null;
             let started = false;
+            let last: NetplaySession | null = null;
+            let onlineStatus: { status: string, error: string | null, role: string | null } = { status: "idle", error: null, role: null };
+            /* The simulation tick at which this peer alone moves player 1 (see perturb), or -1. */
+            let perturbAt = -1;
+            type TestOptions = { inputSeed: number, silenceTimeoutMs?: number, knockoutFromTick?: number, exitOnPostGame?: boolean };
             const scripted = (inputSeed: number) => {
                 let state = inputSeed | 0, hold = 0, current: PlayerInput = { x: 0, y: 0, buttons: 0 };
                 const rnd = () => {
@@ -1199,20 +1341,74 @@ createRenderEngine(canvas).then((engine) => {
                     return current;
                 };
             };
+            /* The scripted input source and knock-out rule that TestOptions describe. */
+            const testInputs = (options: TestOptions) => {
+                const random = scripted(options.inputSeed);
+                let menuStep = 0;
+                const exitSteps: PlayerInput[] = [{ x: 0, y: -127, buttons: 0 }, { x: 0, y: 0, buttons: 0 }, { x: 0, y: -127, buttons: 0 },
+                    { x: 0, y: 0, buttons: 0 }, { x: 0, y: 0, buttons: InputButton.Confirm }];
+                const inputSource = (): PlayerInput => {
+                    if (game.phase !== SessionPhase.PostGame) {
+                        menuStep = 0;
+                        return random();
+                    }
+                    if (!options.exitOnPostGame) return { x: 0, y: 0, buttons: 0 };
+                    return exitSteps[Math.min(exitSteps.length - 1, Math.floor(menuStep++ / 6))];
+                };
+                const knockoutFrom = options.knockoutFromTick;
+                const beforeStep = () => {
+                    if (knockoutFrom !== undefined && game.phase === SessionPhase.Battle && game.simTick >= knockoutFrom) game.players[1]?.knockOut();
+                    if (game.simTick === perturbAt) {
+                        const p = game.players[0];
+                        p?.placeAt(p.getPosition().x + 0.5);
+                    }
+                };
+                return { inputSource, beforeStep };
+            };
             return {
-                startBridge: (options: { host: boolean, localId: string, remoteId: string, seed: number, inputSeed: number, config?: object }): void => {
+                startBridge: (options: TestOptions & { host: boolean, localId: string, remoteId: string, seed: number, config?: object,
+                                                       keepSentInputs?: boolean, resendAfterResync?: boolean }): void => {
                     started = false;
                     bridge = new BridgeTransport(options.localId, (to, kind, bytes, reliable) => (window as any).rrNetSend(to, kind, bytes, reliable));
+                    const { inputSource, beforeStep } = testInputs(options);
                     game.beginNetplaySession({ seed: options.seed, host: options.host, transport: bridge, localId: options.localId,
-                        remoteId: options.remoteId, inputSource: scripted(options.inputSeed), config: options.config })
+                        remoteId: options.remoteId, inputSource, config: options.config, silenceTimeoutMs: options.silenceTimeoutMs,
+                        keepSentInputs: options.keepSentInputs, resendAfterResync: options.resendAfterResync, beforeStep })
                         .then(() => { started = true; });
+                    last = game.netplay;
                 },
+                /* Finds an opponent through the lobby's matchmaking server (the page's ?mm= URL) and plays them over
+                   WebRTC, with the scripted input. onlineStatus() reports progress, and the failure message if it
+                   failed. */
+                startOnline: (options: TestOptions): void => {
+                    started = false;
+                    onlineStatus = { status: "starting", error: null, role: null };
+                    const { inputSource, beforeStep } = testInputs(options);
+                    game.startOnlineMatch({ inputSource, beforeStep, silenceTimeoutMs: options.silenceTimeoutMs,
+                        onStatus: (status) => {
+                            onlineStatus.status = status;
+                            if (status === "matched" || status === "playing") last = game.netplay;
+                        } })
+                        .then((online) => { started = true; last = game.netplay; onlineStatus.role = online.match.role; })
+                        .catch((error) => { onlineStatus.status = "failed"; onlineStatus.error = String(error && error.message || error); });
+                    const poll = setInterval(() => { if (game.netplay) { last = game.netplay; clearInterval(poll); } }, 50);
+                },
+                onlineStatus: () => onlineStatus,
+                /* The lobby: whether the server is reachable, its player counts, and the main menu's count text. */
+                lobby: () => ({ available: !!game.lobby?.available, online: game.lobby?.online ?? 0, searching: game.lobby?.searching ?? 0,
+                    text: game.gameUI.getOnlineCountText(), onlineButtonEnabled: game.gameUI.onlineButtonEnabled, localPlayers: game.players.length }),
+                /* The main menu's notice line, such as why the last online game ended. */
+                notice: (): string => game.gameUI.getMainMenuNotice(),
                 deliver: (from: string, kind: "connect" | "disconnect" | "message", bytes: number[]): void => bridge?.deliver(from, kind, bytes),
-                /* The session's counters, whether play started, and the simulation phase. */
-                stats: () => game.netplay ? { ...game.netplay.stats, started, phase: SessionPhase[game.phase] } : null,
+                /* The counters of the session in progress or the last one, whether play started, whether the session is
+                   still running, the simulation phase and the simulation tick. */
+                stats: () => (last = game.netplay ?? last) ? { ...last.stats, started, running: game.netplay === last, sessionState: last.session.state, phase: SessionPhase[game.phase], simTick: game.simTick } : null,
+                /* How the last session ended: {reason, endedSimTick}, or null while it runs. */
+                lastEnd: () => game.lastNetplayEnd,
                 confirmedHashes: () => game.netplay ? game.netplay.confirmedHashes() : null,
-                /* Moves player 1 half a unit on this peer only, so the peers' states differ. */
-                perturb: (): void => { const p = game.players[0]; p?.placeAt(p.getPosition().x + 0.5); },
+                /* Moves player 1 half a unit on this peer only, 5 ticks from now, so the peers' states differ. The move
+                   happens in the simulation step, so re-simulating that tick repeats it and a rollback cannot undo it. */
+                perturb: (): void => { perturbAt = game.simTick + 5; },
                 end: (): void => game.endNetplaySession()
             };
         })(),

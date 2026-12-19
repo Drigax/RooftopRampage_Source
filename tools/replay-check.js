@@ -53,7 +53,7 @@ const PLAY_KEYS = ["KeyD", "KeyD", "KeyA", "Space", "KeyJ", "KeyJ", "KeyK", "Shi
         const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
         const page = await context.newPage();
         page.on("pageerror", (e) => failures.push(`${name}: page error: ${e.message}`));
-        await page.goto(renderer === "webgl" ? url + "?renderer=webgl" : url, { waitUntil: "load" });
+        await page.goto(url + (renderer === "webgl" ? "?renderer=webgl&mm=off" : "?mm=off"), { waitUntil: "load" });
         await page.waitForTimeout(LOAD_WAIT_MS);
         const used = await page.locator("#renderCanvas").getAttribute("data-renderer");
         if (used !== renderer) failures.push(`${name}: expected renderer ${renderer}, got ${used}`);
@@ -131,7 +131,7 @@ const PLAY_KEYS = ["KeyD", "KeyD", "KeyA", "Space", "KeyJ", "KeyJ", "KeyK", "Shi
             const { page, context } = await openClient("live", "webgpu");
             await page.evaluate(() => window.rooftopRampage.debug.setRecordSessions(true));
             const box = await page.locator("#renderCanvas").boundingBox();
-            await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.63);
+            await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.73);
             await page.waitForTimeout(1500);
             const holdKey = async (key, ms) => { await page.keyboard.down(key); await page.waitForTimeout(ms); await page.keyboard.up(key); };
             for (let i = 0; i < 2 && await page.evaluate(() => window.rooftopRampage.getMenu() !== null); i++) {

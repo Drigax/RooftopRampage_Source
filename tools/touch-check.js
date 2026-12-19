@@ -28,7 +28,7 @@ const RELEASED = { x: 0, y: 0, jump: false, dash: false, light: false, medium: f
 (async () => {
     fs.mkdirSync(shotDir, { recursive: true });
     const server = await serve(buildDir);
-    const url = `http://127.0.0.1:${server.address().port}/`;
+    const url = `http://127.0.0.1:${server.address().port}/?mm=off`;
     const browser = await chromium.launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
     const failures = [];
     const check = (ok, message) => { console.log(`${message}: ${ok ? "ok" : "FAILED"}`); if (!ok) failures.push(message); };

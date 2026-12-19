@@ -158,7 +158,7 @@ function checkInPage(ticks) {
         process.exit(1);
     }
     const server = await serve(buildDir);
-    const url = `http://127.0.0.1:${server.address().port}/` + (renderer === "webgl" ? "?renderer=webgl" : "");
+    const url = `http://127.0.0.1:${server.address().port}/?mm=off` + (renderer === "webgl" ? "&renderer=webgl" : "");
     const browser = await chromium.launch({ args: ["--use-gl=angle", "--use-angle=swiftshader", "--enable-unsafe-swiftshader",
         "--enable-unsafe-webgpu", "--enable-features=Vulkan", "--use-webgpu-adapter=swiftshader"] });
     const failures = [];

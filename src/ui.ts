@@ -56,6 +56,15 @@ export class GameUI {
     private _mainMenuButtonGrid: Grid;
     private _startScreenImage: Image;
     private _startScreenText: TextBlock;
+    private _onlineButton: Button;
+    private _onlineCountLabel: TextBlock;
+    private _mainMenuNoticeLabel: TextBlock;
+    private _onlineAvailable = false;
+    /* The online screen: the search's status over the credits background, with Cancel (Back after a failure). */
+    private _onlineControls: Control[] = [];
+    private _onlineFocus: { button: Button, activate: () => void }[] = [];
+    private _onlineStatusLabel: TextBlock;
+    private _onlineFailed = false;
     private _onePlayerButton: Button;
     private _twoPlayerButton: Button;
     private _howToPlayButton: Button;
@@ -211,6 +220,37 @@ export class GameUI {
         this._mainMenuControls.push(this._mainMenuButtonGrid);
 
 
+        /* Online: one local player against a player found through the matchmaking server. Enabled while the server
+           is reachable and one local player is connected. */
+        this._onlineButton = Button.CreateImageWithCenterTextButton("Button_Online", "Online", "./Sprites/OnlineButton.png");
+        this._onlineButton.paddingTop = 0;
+        this._onlineButton.paddingBottom = 3;
+        this._onlineButton.textBlock.paddingLeft = "5%";
+        this._onlineButton.textBlock.fontSize = 14;
+        this._onlineButton.textBlock.fontFamily = "PressStart2P";
+        this._onlineButton.color = "transparent";
+        this._onlineButton.textBlock.color = "black";
+        this._onlineButton.isEnabled = false;
+        this.addFocusButton(this._mainMenuFocus, this._onlineButton, () => {
+            this._selectSound?.play();
+            this._game.startOnline();
+        });
+        this._mainMenuButtonGrid.addControl(this._onlineButton, 0, 2);
+        this._mainMenuControls.push(this._onlineButton);
+
+        this._onlineCountLabel = new TextBlock("Label_OnlineCount", "OFFLINE");
+        this._onlineCountLabel.fontSize = 10;
+        this._onlineCountLabel.fontFamily = "PressStart2P";
+        this._mainMenuButtonGrid.addControl(this._onlineCountLabel, 0, 4);
+        this._mainMenuControls.push(this._onlineCountLabel);
+
+        this._mainMenuNoticeLabel = new TextBlock("Label_MainMenuNotice", "");
+        this._mainMenuNoticeLabel.fontSize = 10;
+        this._mainMenuNoticeLabel.fontFamily = "PressStart2P";
+        this._mainMenuNoticeLabel.color = "#ffd75e";
+        this._mainMenuButtonGrid.addControl(this._mainMenuNoticeLabel, 0, 0);
+        this._mainMenuControls.push(this._mainMenuNoticeLabel);
+
         this._onePlayerButton = Button.CreateImageWithCenterTextButton("Button_OnePlayer",
                                                                           "One Player",
                                                                           "./Sprites/OnePlayerButton.png");
@@ -225,7 +265,7 @@ export class GameUI {
             this._selectSound?.play();
             this._game.startOnePlayer();
         });
-        this._mainMenuButtonGrid.addControl(this._onePlayerButton, 0, 2);
+        this._mainMenuButtonGrid.addControl(this._onePlayerButton, 1, 2);
         this._mainMenuControls.push(this._onePlayerButton);
 
         /* Two Players Button initialization */
@@ -242,7 +282,7 @@ export class GameUI {
             this._selectSound?.play();
             this._game.startTwoPlayer();
         });
-        this._mainMenuButtonGrid.addControl(this._twoPlayerButton, 1, 2);
+        this._mainMenuButtonGrid.addControl(this._twoPlayerButton, 2, 2);
         this._mainMenuControls.push(this._twoPlayerButton);
 
         /* How To Play Button Initialization */
@@ -309,12 +349,85 @@ export class GameUI {
         this._mainMenuControls.push(this._player2DeviceLabel);
     }
 
+    /* Shows the main menu, keeping the focus when it is already showing; otherwise One Player is focused. */
     public showMainMenu(): void {
         const wasShowing = this._focusButtons === this._mainMenuFocus;
         const index = this._focusIndex;
         this.hideGui();
         this.showControls(this._mainMenuControls);
-        this.setFocusButtons(this._mainMenuFocus, wasShowing ? index : 0);
+        this.setFocusButtons(this._mainMenuFocus, wasShowing ? index : GameUI.MAIN_MENU_DEFAULT_FOCUS);
+    }
+
+    /* One Player, below Online in the main menu's focus list. */
+    private static readonly MAIN_MENU_DEFAULT_FOCUS = 1;
+
+    /* The matchmaking server's reachability and player count: the count label reads "N ONLINE" (with the number
+       searching when any are) or "OFFLINE", and Online is enabled only while the server is reachable. */
+    public setOnlineAvailability(available: boolean, online: number, searching: number): void {
+        this._onlineAvailable = available;
+        this._onlineCountLabel.text = !available ? "OFFLINE" : searching > 0 ? `${online} ONLINE\n${searching} SEARCHING` : `${online} ONLINE`;
+        this.updateOnlineButton();
+        if (this._onlineControls.length && this.onlineScreenShowing && !this._onlineFailed && available) {
+            this._onlineStatusLabel.text = this._onlineStatusLabel.text.split("\n")[0] + `\n\n${online} ONLINE, ${searching} SEARCHING`;
+        }
+    }
+
+    /* The main menu's count text, for the debug hooks. */
+    public getOnlineCountText(): string {
+        return this._onlineCountLabel.text;
+    }
+
+    get onlineButtonEnabled(): boolean {
+        return this._onlineButton.isEnabled;
+    }
+
+    public getMainMenuNotice(): string {
+        return this._mainMenuNoticeLabel.text;
+    }
+
+    /* A line on the main menu, such as why the last online game ended; empty hides it. */
+    public setMainMenuNotice(text: string): void {
+        this._mainMenuNoticeLabel.text = text;
+    }
+
+    /* Online needs the server and exactly one local player: two local players play Two Players. */
+    private updateOnlineButton(): void {
+        this._onlineButton.isEnabled = this._onlineAvailable && this._game.players.length === 1;
+        if (this._focusButtons === this._mainMenuFocus && !this._focusButtons[this._focusIndex]?.button.isEnabled) {
+            this._focusIndex = GameUI.MAIN_MENU_DEFAULT_FOCUS;
+            this.drawFocus();
+        }
+    }
+
+    get onlineScreenShowing(): boolean {
+        return this._focusButtons === this._onlineFocus;
+    }
+
+    /* Shows the online screen, searching. */
+    public showOnlineScreen(): void {
+        this._onlineFailed = false;
+        this._mainMenuNoticeLabel.text = "";
+        this.hideGui();
+        this.showControls(this._onlineControls);
+        this.setFocusButtons(this._onlineFocus);
+        this.setOnlineStatus("searching", this._game.lobby?.online ?? 0, this._game.lobby?.searching ?? 0);
+    }
+
+    /* Shows the search's progress: "searching", "matched" or "playing". */
+    public setOnlineStatus(status: string, online: number, searching: number): void {
+        const line = status === "searching" ? "SEARCHING FOR AN OPPONENT..." : status === "matched" ? "OPPONENT FOUND. CONNECTING..." : "CONNECTED";
+        this._onlineStatusLabel.text = status === "searching" ? `${line}\n\n${online} ONLINE, ${searching} SEARCHING` : line;
+    }
+
+    /* Shows why the search or connection failed; the button now goes back. */
+    public showOnlineFailed(message: string): void {
+        this._onlineFailed = true;
+        this._onlineStatusLabel.text = `${message.toUpperCase()}`;
+    }
+
+    /* Leaves the online screen without showing another one; play or the main menu replaces it. */
+    public hideOnlineScreen(): void {
+        if (this.onlineScreenShowing) this.setFocusButtons([]);
     }
 
     /* Adds BUTTON to the focus list LIST: a click or a confirm press while focused runs ACTIVATE, and the pointer
@@ -374,6 +487,11 @@ export class GameUI {
 
     /* Leaves the credits for the main menu; returns whether the showing screen had a back. */
     public back(): boolean {
+        if (this.onlineScreenShowing) {
+            this._selectSound?.play();
+            this._game.cancelOnline();
+            return true;
+        }
         if (this._focusButtons !== this._creditsFocus) {
             return false;
         }
@@ -388,11 +506,12 @@ export class GameUI {
         if (!entry) {
             return null;
         }
-        return { screen: this._focusButtons === this._mainMenuFocus ? "mainMenu" : "credits", button: entry.button.name };
+        const screen = this._focusButtons === this._mainMenuFocus ? "mainMenu" : this._focusButtons === this._onlineFocus ? "online" : "credits";
+        return { screen, button: entry.button.name };
     }
 
     private drawFocus(): void {
-        [...this._mainMenuFocus, ...this._creditsFocus].forEach((entry) => {
+        [...this._mainMenuFocus, ...this._creditsFocus, ...this._onlineFocus].forEach((entry) => {
             entry.button.color = this._focusButtons[this._focusIndex] === entry ? GameUI.FOCUS_COLOR : "transparent";
         });
     }
@@ -748,7 +867,33 @@ export class GameUI {
         this._creditsControls.push(this._creditsMenuBackgroundImage);
         this._creditsControls.push(this._creditsLabel);
         this._creditsControls.push(this._creditsBackButton);
+        this.createOnlineScreen();
 
+    }
+
+    private createOnlineScreen(): void {
+        const background = new Image("OnlineBackground", "./Sprites/CreditsMenuBackground.png");
+        background.zIndex = -1;
+        this._guiOverlayTexture.addControl(background);
+        this._onlineStatusLabel = new TextBlock("Label_OnlineStatus", "");
+        this._onlineStatusLabel.fontSize = 14;
+        this._onlineStatusLabel.fontFamily = "PressStart2P";
+        this._onlineStatusLabel.color = "white";
+        this._onlineStatusLabel.textWrapping = true;
+        this._onlineStatusLabel.width = 0.8;
+        this._guiOverlayTexture.addControl(this._onlineStatusLabel);
+        const cancel = Button.CreateImageOnlyButton("OnlineCancelButton", "./Sprites/BackButton.png");
+        cancel.width = "20%";
+        cancel.height = "35%";
+        cancel.color = "transparent";
+        cancel.verticalAlignment = Image.VERTICAL_ALIGNMENT_TOP;
+        cancel.horizontalAlignment = Image.HORIZONTAL_ALIGNMENT_LEFT;
+        this._guiOverlayTexture.addControl(cancel);
+        this.addFocusButton(this._onlineFocus, cancel, () => {
+            this._selectSound?.play();
+            this._game.cancelOnline();
+        });
+        this._onlineControls.push(background, this._onlineStatusLabel, cancel);
     }
 
     private showCreditsMenu(): void {
@@ -761,7 +906,7 @@ export class GameUI {
         if (this._game.players.length > 0){
             let player1Device = this._game.devices[0];
             this._player1DeviceLabel.text = DeviceType[player1Device.deviceType] + "/" + player1Device.deviceSlot;
-            if (inMenu){
+            if (inMenu && !this.onlineScreenShowing){
                 this.showMainMenu();
             }
         }else {
@@ -774,11 +919,8 @@ export class GameUI {
         } else{
             this._twoPlayerButton.isEnabled = false;
         }
-        /* Two Players may have just been disabled under the focus. */
-        if (this._focusButtons === this._mainMenuFocus && !this._focusButtons[this._focusIndex].button.isEnabled) {
-            this._focusIndex = 0;
-            this.drawFocus();
-        }
+        /* Two Players or Online may have just been disabled under the focus. */
+        this.updateOnlineButton();
     }
 
     public createTouchJoystick(){
