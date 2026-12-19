@@ -27,6 +27,9 @@ import { Character } from "./session";
 import { CubeTexture } from "@babylonjs/core/Materials/Textures/cubeTexture";
 import { createAudioEngine, loadSound } from "./audio";
 import { setupPlayMode } from "./playMode";
+import { NetplaySession } from "./net/netplay";
+import { BridgeTransport } from "./net/bridgeTransport";
+import type { TransportAdapter } from "rollback-netcode";
 
 /* Where a session is. The simulation moves it on; the view shows the matching screen. */
 export enum SessionPhase {
@@ -138,6 +141,8 @@ export class Game {
     static readonly MAX_TICKS_PER_FRAME = 8;
     /* While set, the render loop runs no simulation ticks; a test or the netcode steps them. */
     simPaused = false;
+    /* The netplay session in progress; while set it runs the simulation in place of the fixed-step loop. */
+    netplay: NetplaySession | null = null;
     /* Simulation ticks since the session started. */
     simTick = 0;
     /* State of the simulation's random number generator (mulberry32), seeded when the session starts; the first level
@@ -244,7 +249,11 @@ export class Game {
             this.pollMenuFocus();
             const elapsed = this.engine.getDeltaTime() / 1000;
             this._accumulator = Math.min(this._accumulator + elapsed, Player.TICK * Game.MAX_TICKS_PER_FRAME);
-            while (!this.simPaused && this._accumulator >= Player.TICK) {
+            if (this.netplay) {
+                this._accumulator = 0;
+                this.netplay.advance(elapsed);
+            }
+            while (!this.netplay && !this.simPaused && this._accumulator >= Player.TICK) {
                 this._accumulator -= Player.TICK;
                 this.stepSimulation();
             }
@@ -536,8 +545,9 @@ export class Game {
     }
 
     /* Starts a session at character select, with players on the first HUMAN_COUNT connected devices and CPU players
-       after them. SEED starts the simulation's random numbers; netplay peers start from the same seed. */
-    public beginSession(humanCount: number, seed: number): void {
+       after them. SEED starts the simulation's random numbers; netplay peers start from the same seed. With LOCAL_SLOT,
+       the first device drives that slot alone and the other human slots take their input frames from outside. */
+    public beginSession(humanCount: number, seed: number, localSlot?: number): void {
         this._currentMaxPlayers = humanCount;
         this._playback = null;
         this.rngState = seed | 0;
@@ -550,7 +560,8 @@ export class Game {
         this.players.forEach((player) => player.dispose());
         this.players = [];
         for (let i = 0; i < this._maxPlayers; ++i){
-            const device = i < humanCount ? this.devices[i] : undefined;
+            const device = localSlot === undefined ? (i < humanCount ? this.devices[i] : undefined)
+                : (i === localSlot ? this.devices[0] : undefined);
             const palette = this.session.players[i].palette;
             /* A human slot without a local device still gets a Player: its input frames come from a replay or a peer. */
             const player = this.session.players[i].isCpu
@@ -650,6 +661,34 @@ export class Game {
             this.recording.frames.push(frame.map((input) => input ? { x: input.x, y: input.y, buttons: input.buttons, pointer: input.pointer || 0 } : null));
             this.recording.hashes.push(this.hash());
         }
+    }
+
+    /* Starts a two-player netplay session over TRANSPORT from SEED, which both peers share. The host is player 1. The
+       local device drives the local slot; INPUT_SOURCE, when given, replaces it (scripted input for tests). Resolves
+       when play starts on this peer. */
+    public beginNetplaySession(options: { seed: number, host: boolean, transport: TransportAdapter, localId: string, remoteId: string,
+                                          inputSource?: () => PlayerInput | undefined, config?: object }): Promise<void> {
+        this.endNetplaySession();
+        const localSlot = options.host ? 0 : 1;
+        this.beginSession(2, options.seed, localSlot);
+        /* A recording would capture re-simulated ticks; netplay sessions are not recorded. */
+        this.recording = null;
+        this.netplay = new NetplaySession({
+            game: this,
+            transport: options.transport,
+            localId: options.localId,
+            remoteId: options.remoteId,
+            host: options.host,
+            inputSource: options.inputSource ?? (() => this.sampleInputs()[localSlot]),
+            config: options.config
+        });
+        return this.netplay.start();
+    }
+
+    /* Leaves the netplay session, if any; the fixed-step loop takes over again. */
+    public endNetplaySession(): void {
+        this.netplay?.dispose();
+        this.netplay = null;
     }
 
     /* Starts RECORDING from its start and plays it in real time, its input frames in place of the devices; the screens
@@ -1005,7 +1044,7 @@ export class Game {
         }
         const keyboardPlayer = this.devices.findIndex((device, index) => index < this.menu.choices.length
             && !this.isCpu(index) && device.deviceType === DeviceType.Keyboard);
-        const player = keyboardPlayer >= 0 ? keyboardPlayer : 0;
+        const player = this.netplay ? this.netplay.localSlot : keyboardPlayer >= 0 ? keyboardPlayer : 0;
         if (this.menu instanceof LevelSelectMenu && player !== this.menu.picker){
             return;
         }
@@ -1132,6 +1171,51 @@ createRenderEngine(canvas).then((engine) => {
             screen: game.menu instanceof CharacterSelectMenu ? "characterSelect" : game.menu instanceof LevelSelectMenu ? "levelSelect" : game.menu instanceof PauseMenu ? "pause" : "postGame",
             ...JSON.parse(JSON.stringify(game.menu))
         } : null,
+        /* Netplay over a test bridge, for tools/netplay-check.js: messages leave through window.rrNetSend (a harness
+           binding that relays them to the other page) and arrive through deliver. The local player plays scripted
+           input from INPUT_SEED: stick and button patterns held 6 to 30 ticks, with Confirm on light or jump presses. */
+        net: (() => {
+            let bridge: BridgeTransport | null = null;
+            let started = false;
+            const scripted = (inputSeed: number) => {
+                let state = inputSeed | 0, hold = 0, current: PlayerInput = { x: 0, y: 0, buttons: 0 };
+                const rnd = () => {
+                    let t = (state = (state + 0x6D2B79F5) | 0);
+                    t = Math.imul(t ^ (t >>> 15), t | 1);
+                    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+                    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+                };
+                return (): PlayerInput => {
+                    if (hold-- <= 0) {
+                        hold = 6 + Math.floor(rnd() * 25);
+                        const axis = (p: number) => rnd() < p ? (rnd() < 0.5 ? -127 : 127) : 0;
+                        let buttons = 0;
+                        [InputButton.Jump, InputButton.Dash, InputButton.Light, InputButton.Medium, InputButton.Heavy].forEach((bit) => {
+                            if (rnd() < 0.2) buttons |= bit;
+                        });
+                        if (buttons & (InputButton.Light | InputButton.Jump)) buttons |= InputButton.Confirm;
+                        current = { x: axis(0.6), y: axis(0.25), buttons };
+                    }
+                    return current;
+                };
+            };
+            return {
+                startBridge: (options: { host: boolean, localId: string, remoteId: string, seed: number, inputSeed: number, config?: object }): void => {
+                    started = false;
+                    bridge = new BridgeTransport(options.localId, (to, kind, bytes, reliable) => (window as any).rrNetSend(to, kind, bytes, reliable));
+                    game.beginNetplaySession({ seed: options.seed, host: options.host, transport: bridge, localId: options.localId,
+                        remoteId: options.remoteId, inputSource: scripted(options.inputSeed), config: options.config })
+                        .then(() => { started = true; });
+                },
+                deliver: (from: string, kind: "connect" | "disconnect" | "message", bytes: number[]): void => bridge?.deliver(from, kind, bytes),
+                /* The session's counters, whether play started, and the simulation phase. */
+                stats: () => game.netplay ? { ...game.netplay.stats, started, phase: SessionPhase[game.phase] } : null,
+                confirmedHashes: () => game.netplay ? game.netplay.confirmedHashes() : null,
+                /* Moves player 1 half a unit on this peer only, so the peers' states differ. */
+                perturb: (): void => { const p = game.players[0]; p?.placeAt(p.getPosition().x + 0.5); },
+                end: (): void => game.endNetplaySession()
+            };
+        })(),
         /* Test controls for tools/smoke-test.js: knock a player out, or place one on the stage. */
         debug: {
             knockOut: (index: number): void => game.players[index]?.knockOut(),

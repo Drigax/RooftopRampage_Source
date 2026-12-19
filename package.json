@@ -32,5 +32,8 @@
     "webpack": "5.113.0",
     "webpack-cli": "7.3.3",
     "webpack-dev-server": "6.4.0"
+  },
+  "dependencies": {
+    "rollback-netcode": "0.0.6"
   }
 }

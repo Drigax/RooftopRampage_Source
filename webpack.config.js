@@ -13,7 +13,9 @@ module.exports = (env, argv) => ({
         clean: true
     },
     resolve: {
-        extensions: [".tsx", ".ts", ".js"]
+        extensions: [".tsx", ".ts", ".js"],
+        /* rollback-netcode loads pako only for its compressing transport, which the game does not use. */
+        alias: { pako: false }
     },
     /* Production builds ship without source maps: an inline eval source map more than doubles the bundle players download. */
     devtool: argv.mode === 'production' ? false : 'eval-source-map',

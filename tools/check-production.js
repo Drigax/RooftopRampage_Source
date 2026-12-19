@@ -16,7 +16,7 @@ const bundle = path.join(buildDir, "js", "rooftopRampage.js");
 /* Names used only by the hooks that DEBUG_HOOKS gates in src/game.ts, matched as whole words. Hooks named after a
    Game method that stays in the bundle (replay, playRecording, stopPlayback) are covered by their neighbours. */
 const HOOK_NAMES = ["getMatchState", "getSession", "getMenu", "getMenuFocus", "setSimPaused", "stepSim", "saveSim", "loadSim", "hashSim",
-    "getSimTick", "getPhase", "getPlayerViews", "setRecordSessions", "getRecording", "placePlayer", "getTouchInput"];
+    "getSimTick", "getPhase", "getPlayerViews", "setRecordSessions", "getRecording", "placePlayer", "getTouchInput", "startBridge"];
 
 if (!fs.existsSync(bundle)) {
     console.error(`no bundle at ${bundle}: run npm run build first`);
