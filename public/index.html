@@ -108,6 +108,145 @@ button { font: inherit; }
     background-color: blue;
     touch-action: none;
 }
+
+/* Stage: the screen, the touch gamepad and the play-mode exit button. src/playMode.ts adds .playing on a tap. */
+.stage {
+    position: relative;
+    max-width: 1100px;
+    margin: 0 auto;
+}
+.stage-exit[hidden], .touch-pad[hidden] { display: none; }
+body.playing { overflow: hidden; }
+.stage.playing {
+    position: fixed;
+    top: 0; right: 0; bottom: 0; left: 0;
+    z-index: 1000;
+    max-width: none;
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    background: rgba(0, 0, 0, .85);
+    padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.stage.playing .screen {
+    flex: none;
+    width: 100%;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    border: 0;
+    box-shadow: none;
+}
+.stage.playing .touch-pad { flex: 1; }
+.stage-exit {
+    position: absolute;
+    left: 50%;
+    bottom: calc(12px + env(safe-area-inset-bottom));
+    transform: translateX(-50%);
+    z-index: 2;
+    padding: 8px 10px;
+    font-family: PressStart2P, monospace;
+    font-size: 10px;
+    color: var(--white);
+    background: var(--gray);
+    border: 0;
+    box-shadow: inset -4px -4px 0 rgba(0,0,0,.35), 0 0 0 4px var(--ink);
+}
+
+/* Touch gamepad (src/touchGamepad.ts): a joystick on the left, round buttons in the gamepad's diamond on the right. */
+.touch-pad {
+    --btn: clamp(52px, 15vw, 84px);
+    --stick: clamp(112px, 36vw, 180px);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 16px;
+    padding: 20px 16px;
+    font-family: PressStart2P, monospace;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    touch-action: none;
+}
+.touch-stick {
+    position: relative;
+    flex: none;
+    width: var(--stick);
+    height: var(--stick);
+    border-radius: 50%;
+    background: rgba(255, 241, 232, .12);
+    box-shadow: 0 0 0 4px var(--ink), inset 0 0 0 4px var(--gray);
+    touch-action: none;
+}
+.touch-knob {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: calc(var(--stick) * .42);
+    height: calc(var(--stick) * .42);
+    margin: calc(var(--stick) * -.21) 0 0 calc(var(--stick) * -.21);
+    border-radius: 50%;
+    background: var(--light);
+    box-shadow: inset -4px -4px 0 var(--lilac), inset 4px 4px 0 var(--white), 0 0 0 4px var(--ink);
+    pointer-events: none;
+}
+.touch-stick.pressed .touch-knob { background: var(--white); }
+.touch-buttons {
+    position: relative;
+    flex: none;
+    width: calc(var(--btn) * 3.1);
+    height: calc(var(--btn) * 3.1);
+}
+.touch-button {
+    position: absolute;
+    display: grid;
+    place-items: center;
+    width: var(--btn);
+    height: var(--btn);
+    border-radius: 50%;
+    font-size: calc(var(--btn) * .32);
+    color: var(--navy);
+    background: var(--c);
+    box-shadow: inset -4px -4px 0 rgba(0,0,0,.3), inset 4px 4px 0 rgba(255,255,255,.35), 0 0 0 4px var(--ink);
+    touch-action: none;
+}
+.touch-button.pressed { transform: translateY(3px); filter: brightness(.7); }
+.touch-medium { --c: var(--yellow); left: calc(50% - var(--btn) / 2); top: 0; }
+.touch-light { --c: var(--blue); left: 0; top: calc(50% - var(--btn) / 2); }
+.touch-heavy { --c: var(--red); right: 0; top: calc(50% - var(--btn) / 2); color: var(--white); }
+.touch-jump { --c: var(--green); left: calc(50% - var(--btn) / 2); bottom: 0; font-size: calc(var(--btn) * .16); }
+.touch-dash {
+    --c: var(--light);
+    right: 0;
+    top: 0;
+    width: calc(var(--btn) * .78);
+    height: calc(var(--btn) * .78);
+    font-size: calc(var(--btn) * .14);
+}
+@media (orientation: landscape) {
+    .touch-pad {
+        --btn: clamp(44px, 14vh, 72px);
+        --stick: clamp(96px, 34vh, 150px);
+    }
+    .stage.playing { justify-content: center; align-items: center; }
+    .stage.playing .screen { width: auto; height: 100%; max-width: 100%; }
+    .stage.playing .touch-pad {
+        position: absolute;
+        left: 0; right: 0; bottom: 0;
+        align-items: flex-end;
+        padding: 12px calc(16px + env(safe-area-inset-right)) calc(12px + env(safe-area-inset-bottom)) calc(16px + env(safe-area-inset-left));
+        pointer-events: none;
+        opacity: .75;
+    }
+    .stage.playing .touch-pad > * { pointer-events: auto; }
+    .stage.playing .stage-exit {
+        left: auto;
+        bottom: auto;
+        transform: none;
+        top: calc(12px + env(safe-area-inset-top));
+        right: calc(12px + env(safe-area-inset-right));
+    }
+}
 /* Screen switches: chunky slide switches with a status lamp */
 .controls-bar {
     display: flex;
@@ -442,8 +581,12 @@ section.moves { margin-bottom: 40px; }
 </header>
 
 <div class="cabinet">
-    <div class="screen">
-        <canvas id="renderCanvas"></canvas>
+    <div class="stage" id="stage">
+        <div class="screen">
+            <canvas id="renderCanvas"></canvas>
+        </div>
+        <div class="touch-pad" id="touchPad" hidden></div>
+        <button type="button" class="stage-exit" id="stageExit" aria-label="Leave play mode" hidden>EXIT</button>
     </div>
     <div class="controls-bar">
         <button type="button" class="tv-switch" id="crtSwitch" role="switch" aria-checked="false" disabled>
@@ -458,7 +601,7 @@ section.moves { margin-bottom: 40px; }
         </button>
     </div>
     <p class="start">PRESS ANY KEY OR BUTTON TO START</p>
-    <p class="start-sub">Connect a second gamepad to fight a friend. On touchscreens, use the on-screen buttons.</p>
+    <p class="start-sub">Connect a second gamepad to fight a friend. On touchscreens, tap the game to play with on-screen controls.</p>
 </div>
 
 <main>

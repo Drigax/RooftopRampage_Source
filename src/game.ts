@@ -26,6 +26,7 @@ import { LevelSelectMenu } from "./levelSelect";
 import { Character } from "./session";
 import { CubeTexture } from "@babylonjs/core/Materials/Textures/cubeTexture";
 import { createAudioEngine, loadSound } from "./audio";
+import { setupPlayMode } from "./playMode";
 
 /* Where a session is. The simulation moves it on; the view shows the matching screen. */
 export enum SessionPhase {
@@ -302,12 +303,13 @@ export class Game {
             this._pendingDevices.splice(0).forEach((device) => this.addPlayerDevice(device));
             this.gameUI.updatePlayerDevices(false);
 
-            let enterFullscreen = function(event) {
-                engine.enterFullscreen(false);
-                console.log('entering fullscreen!');
-            }
-            /* setup fullscreen game */
-            canvas.addEventListener('dblclick', enterFullscreen);
+            /* A double click puts the canvas in fullscreen; touchscreens use play mode instead. */
+            canvas.addEventListener('dblclick', () => {
+                if (!document.body.classList.contains("playing")) {
+                    engine.enterFullscreen(false);
+                }
+            });
+            setupPlayMode(canvas, engine);
             /* In fullscreen the browser takes Escape to leave fullscreen. The Keyboard Lock API, where the browser has it
                (Chromium), hands Escape to the game as pause and back; holding Escape still leaves fullscreen. */
             document.addEventListener("fullscreenchange", () => {
@@ -321,16 +323,6 @@ export class Game {
                     keyboard.unlock();
                 }
             });
-            let isMobile = false;
-            /* mobile check */
-            if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent)) {
-                canvas.addEventListener('click', enterFullscreen);
-                try{
-                    canvas.click = enterFullscreen; /* possible workaround for webkit */
-                } finally {
-
-                }
-            }
 
             setInterval(() => {
                 engine.hideLoadingUI();
@@ -1123,6 +1115,16 @@ createRenderEngine(canvas).then((engine) => {
             /* The simulation's result: null while the game is played, "draw", or the winner's index. */
             result: game.result === Game.NO_RESULT ? null : game.result === Game.DRAW ? "draw" : game.result
         }),
+        /* The touch gamepad's joystick direction and buttons, or null without one; read by tools/touch-check.js. */
+        getTouchInput: () => {
+            const pad = game.gameUI.touchJoystick;
+            if (!pad) {
+                return null;
+            }
+            const move = pad.moveInput;
+            return { x: move.x, y: move.y, jump: pad.jumpInput, dash: pad.dashInput, light: pad.lightAttackInput,
+                medium: pad.mediumInput, heavy: pad.heavyInput };
+        },
         /* The main menu or credits screen showing and its focused button's name, or null. */
         getMenuFocus: () => game.gameUI.getFocus(),
         /* The open session menu, as its screen name plus a copy of its state, or null. */

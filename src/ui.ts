@@ -17,7 +17,8 @@ import { ShaderLanguage } from "@babylonjs/core/Materials/shaderLanguage"
 import { CRT_SHADER_NAME } from "./shaders/crt"
 import { Scene } from "@babylonjs/core/scene"
 import { TransformNode } from "@babylonjs/core/Meshes"
-import { VirtualJoystick, Observable } from "@babylonjs/core/Misc"
+import { Observable } from "@babylonjs/core/Misc"
+import { TouchGamepad } from "./touchGamepad"
 import { Vector2, Vector3 } from "@babylonjs/core/Maths"
 
 export class GameUI {
@@ -87,7 +88,7 @@ export class GameUI {
     private _selectSound : StaticSound | null = null;
 
     /* virtual joystick */
-    private _touchJoystick : TouchScreenGamepad;
+    private _touchJoystick : TouchGamepad;
 
     /* postProcessEffects */
     private _screenCurvatureOn : Vector2 = new Vector2(4.0, 4.0);
@@ -158,9 +159,6 @@ export class GameUI {
                 control.isVisible = false;
             }
         });
-        if (this._touchJoystick){
-            this.showControls(this._touchJoystick.controls)
-        }
     }
 
     private showControls(controls: Control[]){
@@ -784,13 +782,11 @@ export class GameUI {
     }
 
     public createTouchJoystick(){
-        this._touchJoystick = new TouchScreenGamepad(this._game.gameScene, this);
+        this._touchJoystick = new TouchGamepad();
     }
 
     public removeTouchJoystick(){
-        this._touchJoystick.controls.forEach((control) => {
-            control.dispose();
-        });
+        this._touchJoystick.dispose();
         this._touchJoystick = null;
     }
 
@@ -802,7 +798,7 @@ export class GameUI {
         return this._guiOverlayTexture;
     }
 
-    get touchJoystick(): TouchScreenGamepad{
+    get touchJoystick(): TouchGamepad{
         return this._touchJoystick;
     }
 
@@ -858,184 +854,5 @@ export class GameUI {
             this._vignetteRoundness = this._vignetteRoundnessOff;
         }
         this.onCRTShaderEffectChangedObservable.notifyObservers(this._crtShaderEnabled);
-    }
-}
-
-class TouchScreenGamepad {
-    public controls: Control[] = [];
-
-    private _upButton: Button;
-    private _downButton: Button;
-    private _leftButton: Button;
-    private _rightButton: Button;
-
-    private _jumpButton: Button;
-    private _lightAttackButton: Button;
-    private _heavyAttackButton: Button;
-    private _dashButton: Button;
-    private _switchGunButton: Button;
-    private _virtualJoystickRawInput: Vector3 = new Vector3();
-    private _moveInput: Vector3 = new Vector3();
-    private _joystickPuckIsDown: boolean;
-
-    get moveInput(): Vector3 {
-        return this._moveInput.copyFromFloats((this.leftInput? -1 : 0) + (this.rightInput ? 1 : 0),
-                                              (this.upInput? 1 : 0) + (this.downInput ? -1 : 0),
-                                              0);
-    }
-
-    public upInput: boolean;
-    public downInput: boolean;
-    public leftInput: boolean;
-    public rightInput: boolean;
-    public jumpInput: boolean;
-    public lightAttackInput: boolean;
-    public dashInput: boolean;
-    public heavyInput: boolean;
-    public mediumInput: boolean;
-
-    constructor(scene: Scene, gameUI: GameUI){
-        /* create virtual buttons */
-        this._upButton = Button.CreateImageWithCenterTextButton("VirtualJoystickUpButton", "", "./Sprites/UpButton.png");
-        this._upButton.top = "30%";
-        this._upButton.left = "-30%";
-        this._upButton.width = "5.625%";
-        this._upButton.height = "10%";
-        this._upButton.color = "transparent";
-        this._upButton.onPointerDownObservable.add(() => {
-            this.upInput = true;
-            this.downInput = false;
-        });
-        this._upButton.onPointerUpObservable.add(() => {
-            this.upInput = false;
-        });
-        /* create virtual buttons */
-        this._downButton = Button.CreateImageWithCenterTextButton("VirtualJoystickDownButton", "", "./Sprites/DownButton.png");
-        this._downButton.top = "45%";
-        this._downButton.left = "-30%";
-        this._downButton.width = "5.625%";
-        this._downButton.height = "10%";
-        this._downButton.color = "transparent";
-        this._downButton.onPointerDownObservable.add(() => {
-            this.downInput = true;
-            this.upInput = false;
-        });
-        this._downButton.onPointerUpObservable.add(() => {
-            this.downInput = false;
-        });
-        /* create virtual buttons */
-        this._leftButton = Button.CreateImageWithCenterTextButton("VirtualJoystickLeftButton", "", "./Sprites/LeftButton.png");
-        this._leftButton.top = "37.5%";
-        this._leftButton.left = "-35%";
-        this._leftButton.width = "8.4375%";
-        this._leftButton.height = "15%";
-        this._leftButton.color = "transparent";
-        this._leftButton.onPointerDownObservable.add(() => {
-            this.leftInput = true;
-            this.rightInput = false;
-        });
-        this._leftButton.onPointerUpObservable.add(() => {
-            this.leftInput = false;
-        });
-        /* create virtual buttons */
-        this._rightButton = Button.CreateImageWithCenterTextButton("VirtualJoystickRightButton", "", "./Sprites/RightButton.png");
-        this._rightButton.top = "37.5%";
-        this._rightButton.left = "-25%";
-        this._rightButton.width = "8.4375%";
-        this._rightButton.height = "15%";
-        this._rightButton.color = "transparent";
-        this._rightButton.onPointerDownObservable.add(() => {
-            this.rightInput = true;
-            this.leftInput = false;
-        });
-        this._rightButton.onPointerUpObservable.add(() => {
-            this.rightInput = false;
-        });
-
-        /* attack buttons */
-        /* create virtual buttons */
-        this._jumpButton = Button.CreateImageWithCenterTextButton("VirtualJoystickJumpButton", "", "./Sprites/JumpButton.png");
-        this._jumpButton.top = "45%";
-        this._jumpButton.left = "25%";
-        this._jumpButton.width = "8.4375%";
-        this._jumpButton.height = "15%";
-        this._jumpButton.color = "transparent";
-        this._jumpButton.onPointerDownObservable.add(() => {
-            this.jumpInput = true;
-        });
-        this._jumpButton.onPointerUpObservable.add(() => {
-            this.jumpInput = false;
-        });
-
-        this._lightAttackButton = Button.CreateImageWithCenterTextButton("VirtualJoystickLightAttackButton", "", "./Sprites/LightAttackButton.png");
-        this._lightAttackButton.top = "30%";
-        this._lightAttackButton.left = "25%";
-        this._lightAttackButton.width = "8.4375%";
-        this._lightAttackButton.height = "15%";
-        this._lightAttackButton.color = "transparent";
-        this._lightAttackButton.onPointerDownObservable.add(() => {
-            this.lightAttackInput = true;
-        });
-        this._lightAttackButton.onPointerUpObservable.add(() => {
-            this.lightAttackInput = false;
-        });
-
-        this._heavyAttackButton = Button.CreateImageWithCenterTextButton("VirtualJoystickHeavyAttackButton", "", "./Sprites/HeavyAttackButton.png");
-        this._heavyAttackButton.top = "30%";
-        this._heavyAttackButton.left = "35%";
-        this._heavyAttackButton.width = "8.4375%";
-        this._heavyAttackButton.height = "15%";
-        this._heavyAttackButton.color = "transparent";
-        this._heavyAttackButton.onPointerDownObservable.add(() => {
-            this.mediumInput = true;
-        });
-        this._heavyAttackButton.onPointerUpObservable.add(() => {
-            this.mediumInput = false;
-        });
-
-        this._dashButton = Button.CreateImageWithCenterTextButton("VirtualJoystickDashButton", "", "./Sprites/DashButton.png");
-        this._dashButton.top = "45%";
-        this._dashButton.left = "35%";
-        this._dashButton.width = "8.4375%";
-        this._dashButton.height = "15%";
-        this._dashButton.color = "transparent";
-        this._dashButton.onPointerDownObservable.add(() => {
-            this.dashInput = true;
-        });
-        this._dashButton.onPointerUpObservable.add(() => {
-            this.dashInput = false;
-        });
-
-        this._switchGunButton = Button.CreateImageWithCenterTextButton("VirtualJoystickSwitchGunButton", "", "./Sprites/SwitchGunButton.png");
-        this._switchGunButton.top = "37.5%";
-        this._switchGunButton.left = "45%";
-        this._switchGunButton.width = "8.4375%";
-        this._switchGunButton.height = "15%";
-        this._switchGunButton.color = "transparent";
-        this._switchGunButton.onPointerDownObservable.add(() => {
-            this.heavyInput = true;
-        });
-        this._switchGunButton.onPointerUpObservable.add(() => {
-            this.heavyInput = false;
-        });
-
-        gameUI.getGuiOverlayTexture().addControl(this._upButton);
-        gameUI.getGuiOverlayTexture().addControl(this._downButton);
-        gameUI.getGuiOverlayTexture().addControl(this._leftButton);
-        gameUI.getGuiOverlayTexture().addControl(this._rightButton);
-        gameUI.getGuiOverlayTexture().addControl(this._jumpButton);
-        gameUI.getGuiOverlayTexture().addControl(this._lightAttackButton);
-        gameUI.getGuiOverlayTexture().addControl(this._heavyAttackButton);
-        gameUI.getGuiOverlayTexture().addControl(this._dashButton);
-        gameUI.getGuiOverlayTexture().addControl(this._switchGunButton);
-        this.controls.push(this._jumpButton);
-        this.controls.push(this._lightAttackButton);
-        this.controls.push(this._heavyAttackButton);
-        this.controls.push(this._dashButton);
-        this.controls.push(this._switchGunButton);
-        this.controls.push(this._upButton);
-        this.controls.push(this._downButton);
-        this.controls.push(this._leftButton);
-        this.controls.push(this._rightButton);
     }
 }
