@@ -1,0 +1,16 @@
+{
+  "name": "rooftop-rampage-matchmaking",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Matchmaking and WebRTC signalling server for Rooftop Rampage",
+  "main": "src/server.js",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/*.test.js",
+    "check": "node tools/check-server.js"
+  },
+  "dependencies": {
+    "ws": "^8.18.0"
+  }
+}

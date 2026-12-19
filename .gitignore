@@ -1,5 +1,6 @@
 node_modules/
 package-lock.json
+!server/package-lock.json
 smoke-shots/
 dist/
 dist-test/
