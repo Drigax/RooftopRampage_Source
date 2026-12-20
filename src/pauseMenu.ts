@@ -1,6 +1,6 @@
 import { SelectionMenu } from "./selectionMenu";
 
-/* The pause menu of a one-player session: the human player chooses, with no countdown. */
+/* The pause menu of an offline session: the human player who paused chooses, with no countdown. */
 
 export enum PauseOption {
     Resume = 0,

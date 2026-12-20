@@ -100,6 +100,7 @@ export class Game {
     gameScene: Scene;
     gameUI: GameUI;
     players: Player[];
+    /* Connected input devices in connection order, except the mouse. */
     devices: any[];
     _touchDeviceConnected = false;
     _maxPlayers: number = 2;
@@ -248,6 +249,11 @@ export class Game {
             (device as DeviceSource<any>).onInputChangedObservable.add((event) => {
                 if (event.type === "keydown" || event.type === "pointerdown") {
                     this.onTitleScreenPress(device);
+                    /* The mouse belongs with the keyboard, so a click marks the keyboard as the device in use. */
+                    if (!this.session) {
+                        const keyboard = this.deviceSourceManager.getDeviceSource(DeviceType.Keyboard);
+                        this.players.forEach((player) => player.noteSourceUsed(keyboard));
+                    }
                 }
             });
             if (this._assetsLoaded) {
@@ -359,7 +365,7 @@ export class Game {
         });
     }
 
-    /* Creates a player for each new input device, up to two; the mouse only drives the menus. */
+    /* Adds a new input device to the menu players (see menuDeviceGroups); the mouse only drives the menus. */
     private addPlayerDevice(device: DeviceSource<any>): void {
         if (device.deviceType == DeviceType.Mouse) {
             return;
@@ -378,18 +384,64 @@ export class Game {
                 });
                 if (touchDeviceIndex > -1){
                     this.devices[touchDeviceIndex] = device;
-                    this.players[touchDeviceIndex].deviceSource = this.deviceSourceManager.getDeviceSource(device.deviceType, device.deviceSlot);
+                    if (this.session) {
+                        this.players[touchDeviceIndex].deviceSource = this.deviceSourceManager.getDeviceSource(device.deviceType, device.deviceSlot);
+                    }
                 }
                 this.gameUI.removeTouchJoystick();
+                if (!this.session) {
+                    this.rebuildMenuPlayers();
+                }
                 this.onDeviceConnected();
                 return;
             }
         }
         this.devices.push(device);
-        if (this.players.length < this._maxPlayers) {
-            this.players.push(new Player(this, this.gameScene, this.players.length, this.deviceSourceManager.getDeviceSource(device.deviceType, device.deviceSlot), false, device.deviceType == DeviceType.Touch));
-            this.onDeviceConnected();
+        if (!this.session) {
+            this.rebuildMenuPlayers();
         }
+        this.onDeviceConnected();
+    }
+
+    /* The devices of each local player outside a session: player 1 takes the keyboard and the first gamepad (or the
+       touchscreen), and each further gamepad is another player, up to the player limit. */
+    public menuDeviceGroups(): DeviceSource<any>[][] {
+        const pads = this.devices.filter((device) => GAMEPAD_TYPES.indexOf(device.deviceType) >= 0);
+        const first = this.devices.filter((device) => device === pads[0] || GAMEPAD_TYPES.indexOf(device.deviceType) < 0);
+        const groups = [first, ...pads.slice(1).map((pad) => [pad])].filter((group) => group.length > 0);
+        return groups.slice(0, this._maxPlayers);
+    }
+
+    /* Two players can play here: two device groups, or player 1's two devices to split between them. */
+    public canStartTwoPlayer(): boolean {
+        const groups = this.menuDeviceGroups();
+        return groups.length > 1 || (groups[0]?.length ?? 0) > 1;
+    }
+
+    /* The device groups for a session with HUMAN_COUNT local players. With two players and one group holding two
+       devices, the device player 1 used last stays with player 1 and the other becomes player 2. */
+    private sessionDeviceGroups(humanCount: number): DeviceSource<any>[][] {
+        const groups = this.menuDeviceGroups();
+        if (humanCount < 2 || groups.length > 1 || (groups[0]?.length ?? 0) < 2) {
+            return groups;
+        }
+        const last = this.players[0]?.lastUsedSource;
+        const chooser = groups[0].find((device) => last && device.deviceType === last.deviceType && device.deviceSlot === last.deviceSlot) ?? groups[0][0];
+        return [[chooser], groups[0].filter((device) => device !== chooser)];
+    }
+
+    /* A player at INDEX driven by the devices of GROUP. */
+    private makePlayer(index: number, group: DeviceSource<any>[] | undefined, enabled: boolean, palette: number = index): Player {
+        const sources = (group ?? []).map((device) => this.deviceSourceManager.getDeviceSource(device.deviceType, device.deviceSlot));
+        const player = new Player(this, this.gameScene, index, sources[0] ?? null, enabled, sources[0]?.deviceType == DeviceType.Touch, palette);
+        player.deviceSources = sources;
+        return player;
+    }
+
+    /* Replaces the waiting players outside a session with one per device group. */
+    private rebuildMenuPlayers(): void {
+        this.players.forEach((player) => player.dispose());
+        this.players = this.menuDeviceGroups().map((group, i) => this.makePlayer(i, group, false));
     }
 
     private onDeviceConnected() : void {
@@ -564,9 +616,9 @@ export class Game {
         return Promise.resolve();
     }
 
-    /* Starts a session at character select, with players on the first HUMAN_COUNT connected devices and CPU players
-       after them. SEED starts the simulation's random numbers; netplay peers start from the same seed. With LOCAL_SLOT,
-       the first device drives that slot alone and the other human slots take their input frames from outside. */
+    /* Starts a session at character select, with players on the first HUMAN_COUNT device groups (sessionDeviceGroups)
+       and CPU players after them. SEED starts the simulation's random numbers; netplay peers start from the same seed. With LOCAL_SLOT,
+       player 1's devices drive that slot alone and the other human slots take their input frames from outside. */
     public beginSession(humanCount: number, seed: number, localSlot?: number): void {
         this._currentMaxPlayers = humanCount;
         this._playback = null;
@@ -577,16 +629,17 @@ export class Game {
         this._gameEndTimer = 0;
         this.result = Game.NO_RESULT;
         this.session = new Session(this._maxPlayers, this._maxPlayers - humanCount, () => this.random());
+        const groups = this.sessionDeviceGroups(localSlot === undefined ? humanCount : 1);
         this.players.forEach((player) => player.dispose());
         this.players = [];
         for (let i = 0; i < this._maxPlayers; ++i){
-            const device = localSlot === undefined ? (i < humanCount ? this.devices[i] : undefined)
-                : (i === localSlot ? this.devices[0] : undefined);
+            const group = localSlot === undefined ? (i < humanCount ? groups[i] : undefined)
+                : (i === localSlot ? groups[0] : undefined);
             const palette = this.session.players[i].palette;
             /* A human slot without a local device still gets a Player: its input frames come from a replay or a peer. */
             const player = this.session.players[i].isCpu
                 ? new CpuPlayer(this, this.gameScene, i, null, true, palette)
-                : new Player(this, this.gameScene, i, device ? this.deviceSourceManager.getDeviceSource(device.deviceType, device.deviceSlot) : null, true, device?.deviceType == DeviceType.Touch, palette);
+                : this.makePlayer(i, group, true, palette);
             player.setVisible(false);
             this.players.push(player);
         }
@@ -880,8 +933,8 @@ export class Game {
        every player steps. A player out of stocks starts the game end timer; when it runs out, the one player with
        stocks left wins (otherwise a draw), the session records it, and the post-game menu opens. */
     private battleTick(frame: (PlayerInput | undefined)[]): void {
-        const pauser = this.pausingPlayer();
-        if (pauser >= 0 && this._gameEndTimer === 0 && menuInputOf(frame[pauser]).pause && !this._previousMenuInputs[pauser]?.pause){
+        const pauser = this.pausingPlayer(frame);
+        if (pauser >= 0 && this._gameEndTimer === 0){
             this.phase = SessionPhase.Paused;
             this.phaseSerial++;
             this.menu = new PauseMenu(this.players.length, pauser);
@@ -904,10 +957,13 @@ export class Game {
         }
     }
 
-    /* The human player of a one-player session, who may pause it; -1 when the session has no single human. */
-    private pausingPlayer(): number {
-        const humans = this.session.players.map((p, i) => p.isCpu ? -1 : i).filter((i) => i >= 0);
-        return humans.length === 1 ? humans[0] : -1;
+    /* The first human player pressing pause in FRAME, who opens the pause menu; -1 when no one does. Netplay sessions
+       have no pause. */
+    private pausingPlayer(frame: (PlayerInput | undefined)[]): number {
+        if (this.netplay) {
+            return -1;
+        }
+        return this.session.players.findIndex((p, i) => !p.isCpu && menuInputOf(frame[i]).pause && !this._previousMenuInputs[i]?.pause);
     }
 
     /* A menu tick for each human player. Character select: left and right move, up and down change palette. Level
@@ -1070,6 +1126,9 @@ export class Game {
         w.num(this.result);
         w.num(this.phase);
         w.num(this.phaseSerial);
+        if (this.menu instanceof PauseMenu) {
+            w.num(this.menu.player);
+        }
         const session = this.session;
         w.num(session.level);
         w.num(session.levelPicker);
@@ -1108,6 +1167,7 @@ export class Game {
         this.result = r.num();
         const phase = r.num() as SessionPhase;
         this.phaseSerial = r.num();
+        const pauser = phase === SessionPhase.Paused ? r.num() : -1;
         const session = this.session;
         session.level = r.num();
         session.levelPicker = r.num();
@@ -1119,7 +1179,7 @@ export class Game {
         this.menu = phase === SessionPhase.CharacterSelect ? new CharacterSelectMenu(session.players.map((p) => p.character), session.players.map((p) => p.palette), session.players.map((p) => p.isCpu))
             : phase === SessionPhase.LevelSelect ? new LevelSelectMenu(session.players.length, session.levelPicker, session.level)
             : phase === SessionPhase.PostGame ? new PostGameMenu(session.players.length)
-            : phase === SessionPhase.Paused ? new PauseMenu(session.players.length, this.pausingPlayer())
+            : phase === SessionPhase.Paused ? new PauseMenu(session.players.length, pauser)
             : null;
         const menu = this.menu;
         if (menu){
@@ -1174,8 +1234,8 @@ export class Game {
         if (!this.menu){
             return;
         }
-        const keyboardPlayer = this.devices.findIndex((device, index) => index < this.menu.choices.length
-            && !this.isCpu(index) && device.deviceType === DeviceType.Keyboard);
+        const keyboardPlayer = this.players.findIndex((p, index) => index < this.menu.choices.length
+            && !this.isCpu(index) && p.deviceSources.some((source) => source.deviceType === DeviceType.Keyboard));
         const player = this.netplay ? this.netplay.localSlot : keyboardPlayer >= 0 ? keyboardPlayer : 0;
         if (this.menu instanceof LevelSelectMenu && player !== this.menu.picker){
             return;
@@ -1192,7 +1252,7 @@ export class Game {
         this.beginSession(2, newSessionSeed());
     }
 
-    /* Ends the session and returns to the main menu, where each connected device has a waiting player again. */
+    /* Ends the session and returns to the main menu, where each device group has a waiting player again. */
     private endBattle(): void {
         this.session = null;
         this.menu = null;
@@ -1200,12 +1260,7 @@ export class Game {
         this.result = Game.NO_RESULT;
         this.phase = SessionPhase.None;
         this._presentedPhase = SessionPhase.None;
-        this.players.forEach((player) => player.dispose());
-        this.players = [];
-        for (let i = 0; i < this.devices.length && i < this._maxPlayers; ++i){
-            const device = this.devices[i];
-            this.players.push(new Player(this, this.gameScene, i, this.deviceSourceManager.getDeviceSource(device.deviceType, device.deviceSlot), false, device.deviceType == DeviceType.Touch));
-        }
+        this.rebuildMenuPlayers();
         this.inMenu = true;
         this.gameUI.showMainMenu();
         this.playMusic("main");
@@ -1396,7 +1451,8 @@ createRenderEngine(canvas).then((engine) => {
                 onlineStatus: () => onlineStatus,
                 /* The lobby: whether the server is reachable, its player counts, and the main menu's count text. */
                 lobby: () => ({ available: !!game.lobby?.available, online: game.lobby?.online ?? 0, searching: game.lobby?.searching ?? 0,
-                    text: game.gameUI.getOnlineCountText(), onlineButtonEnabled: game.gameUI.onlineButtonEnabled, localPlayers: game.players.length }),
+                    text: game.gameUI.getOnlineCountText(), onlineButtonEnabled: game.gameUI.onlineButtonEnabled, localPlayers: game.players.length,
+                twoPlayerEnabled: game.canStartTwoPlayer() }),
                 /* The main menu's notice line, such as why the last online game ended. */
                 notice: (): string => game.gameUI.getMainMenuNotice(),
                 deliver: (from: string, kind: "connect" | "disconnect" | "message", bytes: number[]): void => bridge?.deliver(from, kind, bytes),

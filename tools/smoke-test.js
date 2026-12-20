@@ -8,9 +8,11 @@
  * gamepad (connected after load, and present from page load) each leave the title screen, that the pad alone moves
  * the main menu's focus (skipping a disabled option), opens the credits and leaves them with A, Start and B, ignores
  * X as a select, and starts a session, and plays a two-player game
- * (keyboard and emulated gamepad): character select, level select by countdown, a lost stock, the getup attack and
+ * (keyboard and emulated gamepad, one menu player until the gamepad chooses Two Players and keeps player 1):
+ * character select, level select by countdown, a lost stock, the getup attack and
  * the game's end, then the post-game menu (Character select beating Rematch, a locked character, palette clashes
- * resolved while hovering and cycling, the loser picking the level) and a keyboard Exit to the main menu.
+ * resolved while hovering and cycling, the loser picking the level), each player pausing and resuming the second
+ * game with only the pausing player choosing, and a keyboard Exit to the main menu.
  *
  * Usage: node tools/smoke-test.js [BUILD_DIR=dist-test] [SHOT_DIR=smoke-shots]
  *   npm run build:test && npm run smoke
@@ -349,13 +351,19 @@ function emulateGamepad(presentAtLoad) {
         const title = await shot(name("1-title"));
         await page.keyboard.press("Enter");
         const menu = await waitForChange("key press on title", title, name("2-menu"));
-        const box = await canvas.boundingBox();
-        await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.83);
-        await waitForChange("Two Players click", menu, name("3-character-select"));
+        /* The keyboard and the gamepad are one player on the menu, and Two Players splits them. The gamepad moves the
+           focus down to Two Players and confirms, so it stays player 1 and the keyboard becomes player 2. */
+        const joined = await page.evaluate(() => ({ players: window.rooftopRampage.getMatchState().players.length, focus: window.rooftopRampage.getMenuFocus() }));
+        expect("keyboard and gamepad are one menu player", joined.players === 1 && joined.focus?.button === "Button_OnePlayer", joined);
+        await padPress(13);
+        const moved = await page.evaluate(() => window.rooftopRampage.getMenuFocus());
+        expect("gamepad moves the focus to Two Players", moved?.button === "Button_TwoPlayers", moved);
+        await padPress(0);
+        await waitForChange("Two Players from the gamepad", menu, name("3-character-select"));
         let m = await getMenu();
         expect("character select opens on the gunman", m?.screen === "characterSelect" && m.choices.every((c) => c.hovered === 0)
             && m.palettes[0] === 0 && m.palettes[1] === 1, m);
-        /* Player 1 is the gamepad (connected first), player 2 the keyboard. Both confirm; level select's countdown picks. */
+        /* Player 1 is the gamepad, which chose Two Players; player 2 the keyboard. Both confirm; level select's countdown picks. */
         await padPress(0);
         await holdKey("KeyJ");
         m = await getMenu();
@@ -448,6 +456,23 @@ function emulateGamepad(presentAtLoad) {
         await shot(name("8-second-game"));
         expect("second game starts", m === null && s.players.every((p) => p.stocks === 2 && !p.dead && p.health === 10000), s);
 
+        /* Either player pauses a two-player game, and only the one who paused chooses on the pause menu. */
+        await holdKey("Escape");
+        m = await getMenu();
+        expect("player 2 (keyboard) pauses", m?.screen === "pause" && m.choosers.length === 1 && m.choosers[0] === 1, m);
+        await padPress(9);
+        m = await getMenu();
+        expect("player 1 cannot resume player 2's pause", m?.screen === "pause", m);
+        await holdKey("Escape");
+        m = await getMenu();
+        expect("player 2 resumes", m === null, m);
+        await padPress(9);
+        m = await getMenu();
+        expect("player 1 (gamepad Start) pauses", m?.screen === "pause" && m.choosers[0] === 0, m);
+        await padPress(1);
+        m = await getMenu();
+        expect("player 1 resumes with Back", m === null, m);
+
         /* Second game: player 1 loses both stocks; player 2 (the keyboard) moves down to Exit and confirms with J. */
         await page.evaluate(() => window.rooftopRampage.debug.knockOut(0));
         await waitForState((s) => s.players[0].dead, 5000);
@@ -464,7 +489,7 @@ function emulateGamepad(presentAtLoad) {
         const afterExit = await page.evaluate(() => window.rooftopRampage.getSession());
         s = await state();
         await shot(name("9-exit"));
-        expect("Exit returns to the main menu", afterExit === null && !s.showingResult && s.players.length === 2, { session: afterExit, ...s });
+        expect("Exit returns to the main menu with the devices joined again", afterExit === null && !s.showingResult && s.players.length === 1, { session: afterExit, ...s });
         await page.close();
     }
 

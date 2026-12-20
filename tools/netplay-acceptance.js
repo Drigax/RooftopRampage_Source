@@ -10,7 +10,8 @@
  * Scenarios, each on fresh pages:
  *   menu         The main menu shows the player count, and a second page raises it by one. Online is disabled until a
  *                local player joins, then enabled; One Player stays the focused button.
- *   two-local    With a keyboard player and a gamepad player on one page, Online is disabled.
+ *   two-local    A keyboard and one gamepad are one local player: Online and Two Players are enabled. With a second
+ *                gamepad there are two local players and Online is disabled.
  *   ui           Both pages choose Online from the menu (W, then Enter): the online screen shows the search and the
  *                other page's count shows one searching; both pages then reach character select in a netplay session.
  *                One tab closes: the other ends with reason "left", back on the main menu with "OPPONENT LEFT".
@@ -52,18 +53,20 @@ async function waitFor(test, ms) {
     return test();
 }
 
-/* Init script: one standard gamepad present from page load; __pad.press(button, down) presses its buttons. */
-const GAMEPAD = `(() => {
-    const pad = { id: "Xbox 360 Controller (XInput STANDARD GAMEPAD)", index: 0, connected: true, mapping: "standard", timestamp: 0,
-        buttons: Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 })), axes: [0, 0, 0, 0] };
-    navigator.getGamepads = () => [pad, null, null, null];
-    window.__pad = { press(button, down) { pad.buttons[button] = { pressed: down, touched: down, value: down ? 1 : 0 }; pad.timestamp++; } };
+/* Init script: COUNT standard gamepads present from page load; __pad.press(button, down, pad = 0) presses their buttons. */
+const gamepads = (count) => `(() => {
+    const pads = Array.from({ length: ${count} }, (_, index) => ({ id: "Xbox 360 Controller (XInput STANDARD GAMEPAD)", index,
+        connected: true, mapping: "standard", timestamp: 0,
+        buttons: Array.from({ length: 17 }, () => ({ pressed: false, touched: false, value: 0 })), axes: [0, 0, 0, 0] }));
+    navigator.getGamepads = () => [0, 1, 2, 3].map((i) => pads[i] || null);
+    window.__pad = { press(button, down, index = 0) { const pad = pads[index]; pad.buttons[button] = { pressed: down, touched: down, value: down ? 1 : 0 }; pad.timestamp++; } };
 })();`;
 
-/* Opens the game with the matchmaking server MM_URL; with JOIN, presses Enter so the keyboard player joins. */
-async function openPage(env, label, { join = true, mmUrl = env.mmUrl, gamepad = false } = {}) {
+/* Opens the game with the matchmaking server MM_URL and GAMEPADS emulated pads; with JOIN, presses Enter so the
+   keyboard player joins. */
+async function openPage(env, label, { join = true, mmUrl = env.mmUrl, gamepads: padCount = 0 } = {}) {
     const context = await env.browser.newContext({ viewport: { width: 640, height: 480 } });
-    if (gamepad) await context.addInitScript(GAMEPAD);
+    if (padCount) await context.addInitScript(gamepads(padCount));
     const page = await context.newPage();
     page.on("pageerror", (e) => env.failures.push(`${label} page error: ${e.message}`));
     await page.goto(`${env.pageUrl}&mm=${encodeURIComponent(mmUrl)}`, { waitUntil: "load" });
@@ -139,14 +142,26 @@ const SCENARIOS = {
     },
 
     async "two-local"(env, check) {
-        const page = await openPage(env, "page", { gamepad: true });
+        /* X wakes each pad: the menus do not take it as a select, so the focused One Player stays unchosen. */
+        const pressAll = async (page, count) => {
+            for (let i = 0; i < count; i++) await page.evaluate((i) => window.__pad.press(2, true, i), i);
+            await wait(300);
+            for (let i = 0; i < count; i++) await page.evaluate((i) => window.__pad.press(2, false, i), i);
+            await wait(500);
+        };
+        let page = await openPage(env, "one pad", { gamepads: 1 });
         await waitFor(async () => (await lobby(page)).available, 10000);
-        await page.evaluate(() => window.__pad.press(0, true));
-        await wait(300);
-        await page.evaluate(() => window.__pad.press(0, false));
-        await wait(500);
-        const l = await lobby(page);
-        check(l.available && l.localPlayers === 2, `two local players joined with the server reachable (${l.localPlayers}, ${JSON.stringify(l.text)})`);
+        await pressAll(page, 1);
+        let l = await lobby(page);
+        check(l.available && l.localPlayers === 1, `a keyboard and one gamepad are one local player (${l.localPlayers}, ${JSON.stringify(l.text)})`);
+        check(l.onlineButtonEnabled, "Online is enabled for that player");
+        check(l.twoPlayerEnabled, "Two Players is enabled, splitting the two devices");
+        await closePage(page);
+        page = await openPage(env, "two pads", { gamepads: 2 });
+        await waitFor(async () => (await lobby(page)).available, 10000);
+        await pressAll(page, 2);
+        l = await lobby(page);
+        check(l.available && l.localPlayers === 2, `a second gamepad is a second local player (${l.localPlayers}, ${JSON.stringify(l.text)})`);
         check(!l.onlineButtonEnabled, "Online is disabled with two local players");
         await closePage(page);
     },

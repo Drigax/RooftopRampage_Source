@@ -902,23 +902,21 @@ export class GameUI {
         this.setFocusButtons(this._creditsFocus);
     }
 
+    /* Labels each player's devices, such as "Keyboard/0 + Xbox/0" for player 1 holding both. */
     public updatePlayerDevices(inMenu: boolean){
-        if (this._game.players.length > 0){
-            let player1Device = this._game.devices[0];
-            this._player1DeviceLabel.text = DeviceType[player1Device.deviceType] + "/" + player1Device.deviceSlot;
+        const groups = this._game.menuDeviceGroups();
+        const label = (group: any[]) => group.map((device) => DeviceType[device.deviceType] + "/" + device.deviceSlot).join(" + ");
+        if (groups.length > 0){
+            this._player1DeviceLabel.text = label(groups[0]);
             if (inMenu && !this.onlineScreenShowing){
                 this.showMainMenu();
             }
         }else {
             this.showStartMenu();
         }
-        if (this._game.players.length > 1){
-            let player2Device = this._game.devices[1];
-            this._player2DeviceLabel.text = DeviceType[player2Device.deviceType] + "/" + player2Device.deviceSlot;
-            this._twoPlayerButton.isEnabled = true;
-        } else{
-            this._twoPlayerButton.isEnabled = false;
-        }
+        this._player2DeviceLabel.text = groups.length > 1 ? label(groups[1])
+            : (groups[0]?.length ?? 0) > 1 ? "<Splits from Player 1>" : "<Press Button to Join!>";
+        this._twoPlayerButton.isEnabled = this._game.canStartTwoPlayer();
         /* Two Players or Online may have just been disabled under the focus. */
         this.updateOnlineButton();
     }

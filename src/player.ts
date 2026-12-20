@@ -169,6 +169,9 @@ export class Player implements IDisposable {
     private _joystickLDeadZone: Vector3 = new Vector3(0.1, 0.1, 0);
     private _deviceSource: DeviceSource<any>;
     private _useTouchscreen: boolean;
+    /* Every device that drives the player; a frame takes input from all of them. */
+    private _deviceSources: DeviceSource<any>[] = [];
+    private _lastUsedSource: DeviceSource<any> | null = null;
     protected _moveInput: Vector3 = new Vector3();
     protected _jumpInput: boolean;
     protected _dashInput: boolean;
@@ -180,11 +183,31 @@ export class Player implements IDisposable {
         return this._deviceSource;
     }
     set deviceSource(deviceSource: DeviceSource<any>){
-        this._deviceSource = deviceSource;
-        if (deviceSource.deviceType == DeviceType.Touch){
-            this._useTouchscreen = true;
-        } else {
-            this._useTouchscreen = false;
+        this.deviceSources = [deviceSource];
+    }
+
+    /* The devices that drive the player, such as player 1's keyboard and first gamepad; either one plays. */
+    get deviceSources(): DeviceSource<any>[] {
+        return this._deviceSources;
+    }
+    set deviceSources(sources: DeviceSource<any>[]){
+        this._deviceSources = sources.filter((source) => !!source);
+        this._deviceSource = this._deviceSources[0] ?? null;
+        this._useTouchscreen = this._deviceSource?.deviceType == DeviceType.Touch;
+        if (this._deviceSources.indexOf(this._lastUsedSource) < 0) {
+            this._lastUsedSource = null;
+        }
+    }
+
+    /* The device that last gave input, or the first device when none has. */
+    get lastUsedSource(): DeviceSource<any> | null {
+        return this._lastUsedSource ?? this._deviceSource ?? null;
+    }
+
+    /* Marks SOURCE, one of the player's devices, as the one in use. */
+    public noteSourceUsed(source: DeviceSource<any>): void {
+        if (this._deviceSources.indexOf(source) >= 0) {
+            this._lastUsedSource = source;
         }
     }
 
@@ -359,6 +382,7 @@ export class Player implements IDisposable {
         this._playerIndex = playerIndex;
         this._palette = palette;
         this._deviceSource = deviceSource;
+        this._deviceSources = deviceSource ? [deviceSource] : [];
         this._useTouchscreen = useTouchscreen;
         this.setEnabled(enabled);
         this._init();
@@ -1617,11 +1641,38 @@ export class Player implements IDisposable {
     public sampleInput(): PlayerInput {
         const saved = [this._moveInput.x, this._moveInput.y, this._moveInput.z, this._jumpInput, this._dashInput,
             this._lightAttackInput, this._mediumInput, this._heavyInput] as const;
+        let input: PlayerInput;
+        if (this._deviceSources.length > 1) {
+            /* Each device is read in turn: buttons combine, and each axis takes the device pushing it furthest. */
+            const current = this._deviceSource;
+            const touch = this._useTouchscreen;
+            input = { x: 0, y: 0, buttons: 0 };
+            for (const source of this._deviceSources) {
+                this._deviceSource = source;
+                this._useTouchscreen = source.deviceType == DeviceType.Touch;
+                const one = this._readDevice();
+                if (one.x || one.y || one.buttons) {
+                    this._lastUsedSource = source;
+                }
+                input.buttons |= one.buttons;
+                if (Math.abs(one.x) > Math.abs(input.x)) input.x = one.x;
+                if (Math.abs(one.y) > Math.abs(input.y)) input.y = one.y;
+            }
+            this._deviceSource = current;
+            this._useTouchscreen = touch;
+        } else {
+            input = this._readDevice();
+        }
+        this._moveInput.copyFromFloats(saved[0], saved[1], saved[2]);
+        [, , , this._jumpInput, this._dashInput, this._lightAttackInput, this._mediumInput, this._heavyInput] = saved;
+        return input;
+    }
+
+    /* The quantized input frame of the current device; overwrites the input fields. */
+    private _readDevice(): PlayerInput {
         this._updateInput();
         const input = encodeInput(this._moveInput.x, this._moveInput.y, this._jumpInput, this._dashInput, this._lightAttackInput, this._mediumInput, this._heavyInput);
         input.buttons |= this._menuButtons();
-        this._moveInput.copyFromFloats(saved[0], saved[1], saved[2]);
-        [, , , this._jumpInput, this._dashInput, this._lightAttackInput, this._mediumInput, this._heavyInput] = saved;
         return input;
     }
 
