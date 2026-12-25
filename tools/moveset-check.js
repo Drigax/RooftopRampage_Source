@@ -10,7 +10,10 @@
  *   - a bullet travels: a neutral heavy fired from 4 units away lands 10-16 ticks after the bullet appears, and the
  *     bullet is gone once it hits; a snapshot saved with the bullet in flight and restored replays to the same hash;
  *   - the down + medium launcher's super armor: a jab from player 2 during its startup deals its damage once, with
- *     no hitstun (cell 125 never shows), and the launcher still lands; the same jab interrupts a neutral medium.
+ *     no hitstun (cell 125 never shows), and the launcher still lands; the same jab interrupts a neutral medium. The
+ *     armor holds from the first tick: a launcher started the tick before a jab lands takes it on cell 109;
+ *   - the launcher as anti-air: timed to player 2's jump peak, it hits once, above the grounded ray's 0.92 reach,
+ *     with player 2 0, 0.75 and 1.15 units ahead; it misses a grounded player 2 1 unit ahead;
  *
  *   - the air spin kick (medium) leaves momentum alone: it rises as far as the air light kick;
  *   - the getup attack near a wall: an opponent stopped by the wall 3.5 units from the attacker (at least 75% of the
@@ -20,7 +23,8 @@
  *     keeps its progress, which holds while cancelled; another heavy press resumes it, and it refills six bullets.
  *   - the HUD reload panel: over 12 frames of a reload, its hopping letters reach above the panel in some frame and
  *     keep about the same count of dark pixels in every frame (within 15%), so no letter is clipped.
- * It also saves SHOT_DIR/bullet.png, a frame with a bullet 6 ticks into its flight, and SHOT_DIR/reload.png, a frame
+ *   - the armor cue: two ticks into a launcher, player 1 is armored on cell 109 and its sprite is tinted gold.
+ * It also saves SHOT_DIR/armor.png, a frame of that launcher, SHOT_DIR/bullet.png, a frame with a bullet 6 ticks into its flight, and SHOT_DIR/reload.png, a frame
  * with the reload meter about half full.
  *
  * Usage: node tools/moveset-check.js [BUILD_DIR=dist-test] [SHOT_DIR=smoke-shots]
@@ -58,10 +62,10 @@ function movesInPage() {
     const players = () => rr.getMatchState().players;
     /* Starts a game, places the players, turns player 2 to face player 1, runs PREP, then holds INPUT on player 1 for HOLD ticks,
        with player 2 pressing P2_INPUT on tick P2_AT, for 150 ticks. */
-    const play = (name, input, { hold = 3, p2Input = idle, p2At = -1, prep = null } = {}) => {
+    const play = (name, input, { hold = 3, p1At = 0, p2Input = idle, p2At = -1, p2Hold = 1, p2X = -2.5, prep = null } = {}) => {
         startBattle();
         debug.placePlayer(0, -3);
-        debug.placePlayer(1, -2.5);
+        debug.placePlayer(1, p2X);
         for (let i = 0; i < 60; i++) debug.stepSim([idle, idle]);
         for (let i = 0; i < 2; i++) debug.stepSim([idle, { x: -127, y: 0, buttons: 0 }]);
         for (let i = 0; i < 20; i++) debug.stepSim([idle, idle]);
@@ -72,17 +76,27 @@ function movesInPage() {
         const y0 = debug.getPlayerViews()[0].simY;
         let rise = 0;
         let y25 = y0;
+        let p1HitTick = -1, p1HitCell = -1, p2HitTick = -1, p2HitY = 0, p2Rise = 0, gap = 0;
+        const p2Ys = [];
+        const p2y0 = debug.getPlayerViews()[1].simY, p2x0 = debug.getPlayerViews()[1].simX - debug.getPlayerViews()[0].simX;
         for (let t = 0; t < 150; t++) {
-            debug.stepSim([t < hold ? input : idle, t === p2At ? p2Input : idle]);
+            debug.stepSim([t >= p1At && t < p1At + hold ? input : idle, t >= p2At && t < p2At + p2Hold ? p2Input : idle]);
             const c = frame(0);
             if (cells[cells.length - 1] !== c) cells.push(c);
+            const health = players().map((p) => p.health);
+            if (p1HitTick < 0 && health[0] < h1) { p1HitTick = t; p1HitCell = c; }
+            const [w1, w2] = debug.getPlayerViews();
+            p2Ys.push(w2.simY - p2y0);
+            if (p2HitTick < 0) p2Rise = Math.max(p2Rise, w2.simY - p2y0);
+            /* A hit lands a tick after it is found, and player 1 steps first, so the attack saw player 2 where it stood two ticks before the damage. */
+            if (p2HitTick < 0 && health[1] < h2) { p2HitTick = t; p2HitY = p2Ys[Math.max(0, t - 2)]; gap = w2.simX - w1.simX; }
             const v2 = debug.getPlayerViews()[1];
             if (v2.grounded && v2.knockback.y < 0) groundedFall = true;
             rise = Math.max(rise, debug.getPlayerViews()[0].simY - y0);
             if (t === 25) y25 = debug.getPlayerViews()[0].simY;
         }
         const [e1, e2] = players().map((p) => p.health);
-        out.moves[name] = { cells, p1Damage: h1 - e1, p2Damage: h2 - e2, groundedFall, rise, drop: y0 - y25 };
+        out.moves[name] = { cells, p1Damage: h1 - e1, p2Damage: h2 - e2, groundedFall, rise, drop: y0 - y25, p1HitTick, p1HitCell, p2HitTick, p2HitY, p2Rise, gap, startGap: p2x0 };
     };
     const jump = () => {
         for (let i = 0; i < 11; i++) debug.stepSim([{ x: 0, y: 0, buttons: JUMP }, idle]);
@@ -102,6 +116,34 @@ function movesInPage() {
     play("air up + heavy", { x: 0, y: 127, buttons: HEAVY }, { prep: jump });
     play("air down + heavy", { x: 0, y: -127, buttons: HEAVY }, { prep: jump });
     play("down + medium, jabbed", { x: 0, y: -127, buttons: MEDIUM }, { p2Input: { x: 0, y: 0, buttons: LIGHT }, p2At: 0 });
+    /* Frame-one armor: the tick player 2's jab lands on an idle player 1, then the launcher started on the tick before it. */
+    play("jab on idle", idle, { p2Input: { x: 0, y: 0, buttons: LIGHT }, p2At: 0 });
+    const jabLands = out.moves["jab on idle"].p1HitTick;
+    play("down + medium on the jab's landing tick", { x: 0, y: -127, buttons: MEDIUM },
+        { p1At: jabLands - 1, p2Input: { x: 0, y: 0, buttons: LIGHT }, p2At: 0 });
+    /* Anti-air: player 2 jumps (measured first with player 1 idle) and player 1 launches so that cell 111, 6 ticks into
+       the launcher, starts the tick after the jump's peak, when player 1, stepping first, sees player 2 at the peak. Player 2 starts 0, 0.75 and 1.15 units ahead after turning to face
+       player 1 (turning walks it 0.25 closer). A grounded player 2 1 unit ahead stays out of reach. */
+    const JUMP_HOLD = 11;
+    const jumpOnly = { x: 0, y: 0, buttons: JUMP };
+    out.jumpPeakTick = out.jumpPeak = -1;
+    {
+        startBattle();
+        debug.placePlayer(0, -3);
+        debug.placePlayer(1, -1);
+        for (let i = 0; i < 82; i++) debug.stepSim([idle, idle]);
+        const y0 = debug.getPlayerViews()[1].simY;
+        let best = 0;
+        for (let t = 0; t < 60; t++) {
+            debug.stepSim([idle, t < JUMP_HOLD ? jumpOnly : idle]);
+            const rise = debug.getPlayerViews()[1].simY - y0;
+            if (rise > best) { best = rise; out.jumpPeakTick = t; out.jumpPeak = rise; }
+        }
+    }
+    out.antiAirGaps = [0, 0.75, 1.15];
+    out.antiAirGaps.forEach((gap) => play(`down + medium, anti-air ${gap} ahead`, { x: 0, y: -127, buttons: MEDIUM },
+        { p1At: out.jumpPeakTick - 5, p2Input: jumpOnly, p2At: 0, p2Hold: JUMP_HOLD, p2X: -3 + gap + 0.25 }));
+    play("down + medium, grounded 1 ahead", { x: 0, y: -127, buttons: MEDIUM }, { p2X: -1.75 });
     /* Bullet flight: player 2 stands 4 units away; records the ticks the bullet appears and the hit lands. */
     {
         startBattle();
@@ -277,6 +319,18 @@ const groundedShot = (from, to) => [...range(251, 255), ...range(from, to), ...r
         const armored = r.moves["down + medium, jabbed"];
         check(armored.p1Damage === 500 && !armored.cells.includes(125) && armored.p2Damage > 0,
             `super armor: expected the launcher to take the jab's 500 once without hitstun and still land, got ${JSON.stringify(armored)}`);
+        const first = r.moves["down + medium on the jab's landing tick"], jab = r.moves["jab on idle"];
+        check(jab.p1HitTick > 0 && first.p1Damage === 500 && first.p1HitCell === 109 && !first.cells.includes(125) && first.p2Damage > 0,
+            `frame-one armor: expected the launcher started a tick before the jab lands (tick ${jab.p1HitTick}) to take it on cell 109 without hitstun and still land, got ${JSON.stringify(first)}`);
+        console.log(`player 2's jump peaks ${r.jumpPeak.toFixed(2)} above the floor on tick ${r.jumpPeakTick}`);
+        r.antiAirGaps.forEach((gap) => {
+            const aa = r.moves[`down + medium, anti-air ${gap} ahead`];
+            console.log(`anti-air ${gap} ahead: player 2 hit on tick ${aa.p2HitTick}, ${aa.gap.toFixed(2)} ahead and ${aa.p2HitY.toFixed(2)} up when the hit was found, took ${aa.p2Damage}`);
+            check(aa.p2Damage === 1000 && aa.p2HitY > 0.92 && Math.abs(aa.gap - gap) < 0.05,
+                `anti-air ${gap} ahead: expected one launcher hit on player 2 above the grounded ray's 0.92 reach, got ${JSON.stringify(aa)}`);
+        });
+        const groundedFar = r.moves["down + medium, grounded 1 ahead"];
+        check(groundedFar.p2Damage === 0, `anti-air: expected the launcher to miss a grounded player 2 1 unit ahead, got ${JSON.stringify(groundedFar)}`);
         const f = r.flight;
         console.log(`bullet flight: fired on tick ${f.fired}, hit on tick ${f.hit}, ${f.bulletsAfter} bullets left after the hit; final hash ${f.hash}, after rollback ${f.rollbackHash}`);
         check(f.hash === f.rollbackHash, `bullet flight: a rollback with the bullet in flight ends on hash ${f.rollbackHash}, expected ${f.hash}`);
@@ -294,6 +348,26 @@ const groundedShot = (from, to) => [...range(251, 255), ...range(from, to), ...r
             await page.screenshot({ path: path.join(shotDir, "bullet.png") });
             console.log(`bullet screenshot: ${path.join(shotDir, "bullet.png")}, bullets ${JSON.stringify(bullets)}`);
         }
+        /* Armor cue: two ticks into a launcher, the sprite is armored and drawn tinted. */
+        const armorView = await page.evaluate(() => {
+            const debug = window.rooftopRampage.debug;
+            const idle = { x: 0, y: 0, buttons: 0 };
+            debug.beginSession(2, 7);
+            for (let i = 0; i < 400 && debug.getPhase() !== "Battle"; i++) { const b = { x: 0, y: 0, buttons: i % 10 === 5 ? 64 : 0 }; debug.stepSim([b, b]); }
+            for (let i = 0; i < 240; i++) debug.stepSim([idle, idle]);
+            debug.placePlayer(0, -1);
+            debug.placePlayer(1, 2);
+            for (let i = 0; i < 30; i++) debug.stepSim([idle, idle]);
+            for (let i = 0; i < 2; i++) debug.stepSim([{ x: 0, y: -127, buttons: 8 }, idle]);
+            return Object.assign(debug.getPlayerViews()[0], { phase: debug.getPhase() });
+        });
+        await page.waitForTimeout(300);
+        const armorTint = (await page.evaluate(() => window.rooftopRampage.debug.getPlayerViews()[0])).tint;
+        fs.mkdirSync(shotDir, { recursive: true });
+        await page.screenshot({ path: path.join(shotDir, "armor.png") });
+        console.log(`armor screenshot: ${path.join(shotDir, "armor.png")}, cell ${armorView.simFrame}, armored ${armorView.armored}, tint ${armorTint.map((c) => c.toFixed(2)).join(",")}`);
+        check(armorView.armored && armorView.simFrame === 109 && armorTint[2] < 0.9,
+            `armor cue: expected an armored launcher on cell 109 drawn with a gold tint, got ${JSON.stringify({ armored: armorView.armored, cell: armorView.simFrame, tint: armorTint, phase: armorView.phase, grounded: armorView.grounded })}`);
         const rl = r.reload;
         console.log(`ammo and reload: ${JSON.stringify(rl)}`);
         check(rl.ammoStart === 6 && rl.ammoAfterSix === 0, `ammo: expected 6 bullets, empty after six shots, got ${JSON.stringify(rl)}`);

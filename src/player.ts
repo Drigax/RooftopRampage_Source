@@ -10,7 +10,7 @@ import { DualShockButton } from "@babylonjs/core/Gamepads/dualShockGamepad";
 import { Game } from "./game"
 import { loadSound } from "./audio"
 import { SimReader, SimWriter } from "./simState";
-import { PLAYER_COLORS } from "./effects"
+import { ARMOR_COLOR, PLAYER_COLORS } from "./effects"
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 
 
@@ -890,8 +890,12 @@ export class Player implements IDisposable {
         this._heavyLauncherAttack.stop = function () {
         }
         this._heavyLauncherAttack.doesMovement = false;
-        this._heavyLauncherAttack.hitCastOffsets = [new Vector3(0, 0.2, 0)];
-        this._heavyLauncherAttack.hitCastVectors = [new Vector3(0.64, 0.72, 0)];
+        /* The first ray is the grounded hit; the rest start above a standing hurtbox's top, so only airborne opponents
+           meet them: straight up, up and forward, forward, and a little behind, up to 2.05 high and 1.15 ahead. */
+        this._heavyLauncherAttack.hitCastOffsets = [new Vector3(0, 0.2, 0), new Vector3(0, 1.05, 0)];
+        this._heavyLauncherAttack.hitCastVectors = [new Vector3(0.64, 0.72, 0), new Vector3(0.15, 1, 0), new Vector3(0.75, 0.85, 0),
+            new Vector3(1.15, 0.3, 0), new Vector3(-0.35, 0.8, 0)];
+        this._heavyLauncherAttack.hitsOncePerUse = true;
         this._heavyLauncherAttack.hitstun = 0.25;
         this._heavyLauncherAttack.launchDirection = new Vector3(1, 10, 0);
         this._heavyLauncherAttack.damage = 1000;
@@ -1489,9 +1493,23 @@ export class Player implements IDisposable {
             this._spritePlayer.position.copyFrom(this._position).addInPlace(this._spritePlayerOffset);
             this._spritePlayer.cellIndex = this._animFrame;
             this._spritePlayer.invertU = this._flipped;
+            this._syncArmorTint();
             this._syncProjectileMeshes();
             this._syncReloadMeter();
         }));
+    }
+
+    /* Tints the sprite gold, pulsing four times a second, while super armor is up; untinted otherwise. */
+    private _syncArmorTint(): void {
+        const color = this._spritePlayer.color;
+        if (this.hasSuperArmor()) {
+            const strength = 0.55 + 0.45 * Math.sin(performance.now() / 1000 * Math.PI * 8);
+            color.r = 1 + (ARMOR_COLOR.r - 1) * strength;
+            color.g = 1 + (ARMOR_COLOR.g - 1) * strength;
+            color.b = 1 + (ARMOR_COLOR.b - 1) * strength;
+        } else {
+            color.r = color.g = color.b = 1;
+        }
     }
 
     /* Draws one mesh per bullet at its simulation position, pointing along its path, and hides the spares. */
@@ -2096,6 +2114,9 @@ export class Player implements IDisposable {
         if (this._canBeHit || hit.attack.ignoresInvulnerability){
             if (this.hasSuperArmor()){
                 this._takeDamage(hit.attack.damage);
+                if (!Player.presentationMuted) {
+                    this._game.effects.armorBlock(this._position.add(new Vector3(0, 0.5, -0.4)));
+                }
                 return;
             }
             this._hitTimer = hit.attack.hitstun;
@@ -2348,7 +2369,8 @@ export class Player implements IDisposable {
     public getViewState() {
         const s = this._spritePlayer;
         return { visible: s.isVisible, x: s.position.x, y: s.position.y, z: s.position.z, cell: s.cellIndex, simFrame: this._animFrame, ammo: this._ammoCount, reloadProgress: this._reloadProgress,
-            reloading: this._currentAnimation === this._reloadAnimation, grounded: this._grounded, simY: this._position.y,
+            reloading: this._currentAnimation === this._reloadAnimation, grounded: this._grounded, simX: this._position.x, simY: this._position.y,
+            armored: this.hasSuperArmor(), tint: [s.color.r, s.color.g, s.color.b],
             knockback: { x: this._knockbackDirection.x, y: this._knockbackDirection.y },
             projectiles: this._projectiles.map((p) => ({ x: p.position.x, y: p.position.y })), palette: this._palette, sheet: s.manager.name,
             managerSprites: s.manager.sprites.length, managerSpriteVisible: s.manager.sprites.indexOf(s) >= 0, size: s.width + "x" + s.height };

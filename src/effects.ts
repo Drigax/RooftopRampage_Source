@@ -7,6 +7,9 @@ import { TargetCamera } from "@babylonjs/core/Cameras";
 /* Colors per player slot: blue for player 1, orange for player 2. HUD, menu tags and the getup burst use them. */
 export const PLAYER_COLORS: Color3[] = [new Color3(0.35, 0.6, 1), new Color3(1, 0.5, 0.15)];
 
+/* Super armor's color: the armored player's tint and the flash of a hit it absorbs. */
+export const ARMOR_COLOR = new Color3(1, 0.8, 0.25);
+
 /* A running effect; update returns false once the effect has finished and disposed itself. */
 interface ActiveEffect {
     update(elapsed: number): boolean;
@@ -58,6 +61,34 @@ export class Effects {
                 });
                 if (time >= duration + 0.08) {
                     [flash, ...rings.map((r) => r.ring)].forEach((mesh) => mesh.dispose(false, true));
+                    return false;
+                }
+                return true;
+            }
+        });
+    }
+
+    /* A hit absorbed by super armor at POSITION: a gold flash and ring that expand and fade over 0.2 s, with a white
+       glint and a light screen shake. */
+    public armorBlock(position: Vector3): void {
+        const duration = 0.2;
+        const flash = this._createMesh(MeshBuilder.CreateDisc("ArmorFlash", { radius: 0.25, tessellation: 24 }, this._scene), ARMOR_COLOR);
+        const ring = this._createMesh(MeshBuilder.CreateTorus("ArmorRing", { diameter: 0.5, thickness: 0.04, tessellation: 32 }, this._scene), ARMOR_COLOR);
+        ring.rotation.x = Math.PI / 2;
+        [flash, ring].forEach((mesh) => mesh.position.copyFrom(position));
+        this.eyeGlint(position.add(new Vector3(0, 0, -0.05)));
+        this.shake(0.12, 0.04);
+        let time = 0;
+        this._effects.push({
+            update: (elapsed) => {
+                time += elapsed;
+                const t = Math.min(time / duration, 1);
+                flash.scaling.setAll(0.8 + 1.2 * t);
+                flash.visibility = 0.8 * (1 - t);
+                ring.scaling.setAll(1 + 2 * t);
+                ring.visibility = 1 - t;
+                if (t >= 1) {
+                    [flash, ring].forEach((mesh) => mesh.dispose(false, true));
                     return false;
                 }
                 return true;
