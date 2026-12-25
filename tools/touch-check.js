@@ -8,9 +8,13 @@
  * 2. Joystick directions: right, up-right, a 20° drift that stays right, down, and a nudge inside the dead zone.
  * 3. Multi-touch through the DevTools protocol (a touchEnd lists the fingers it lifts; an empty one lifts all): two buttons pressed together and released one at a time, a button
  *    released while the joystick is held, three fingers lifted at once, and a touchcancel, each leaving no input held.
- * 4. Landscape (844x390): the canvas fills the height and the gamepad overlays it.
- * 5. EXIT leaves play mode.
- * Saves SHOT_DIR/touch-portrait.png and SHOT_DIR/touch-landscape.png.
+ * 4. A one-player game started with every finger lifted: holding the joystick right runs player 1, twice, with the
+ *    finger lifted in between (Babylon drops a touch device when its finger lifts).
+ * 5. Landscape (844x390): the canvas fills the height and the gamepad overlays it.
+ * 6. EXIT leaves play mode.
+ * Saves SHOT_DIR/touch-portrait.png, touch-landscape.png, and portrait shots of the one-player session's screens:
+ * touch-character-select.png, touch-level-select.png and touch-battle.png; and touch-credits.png, the credits opened
+ * with a tap on their button.
  *
  * Usage: node tools/touch-check.js [BUILD_DIR=dist-test] [SHOT_DIR=smoke-shots]
  *
@@ -33,7 +37,7 @@ const RELEASED = { x: 0, y: 0, jump: false, dash: false, light: false, medium: f
     const failures = [];
     const check = (ok, message) => { console.log(`${message}: ${ok ? "ok" : "FAILED"}`); if (!ok) failures.push(message); };
     try {
-        const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+        const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 3, hasTouch: true, isMobile: true });
         const page = await context.newPage();
         const errors = [];
         page.on("pageerror", (e) => errors.push(e.message));
@@ -56,7 +60,6 @@ const RELEASED = { x: 0, y: 0, jump: false, dash: false, light: false, medium: f
         const tapAt = center(await box("#renderCanvas"));
         await touch("touchStart", [[1, ...tapAt]]);
         await touch("touchEnd", []);
-        await page.waitForTimeout(2000);
         check(await page.evaluate(() => document.getElementById("stage").classList.contains("playing")), "tap starts play mode");
         check(await input() !== null, "tap creates the touch gamepad");
         const canvas = await box("#renderCanvas");
@@ -73,6 +76,20 @@ const RELEASED = { x: 0, y: 0, jump: false, dash: false, light: false, medium: f
         check(await page.locator(".touch-light").innerText() === "L" && await page.locator(".touch-medium").innerText() === "M"
             && await page.locator(".touch-heavy").innerText() === "H", "buttons labelled L, M, H");
         fs.writeFileSync(path.join(shotDir, "touch-portrait.png"), await page.screenshot());
+        /* Credits, opened with a tap on its button and closed with a tap on Back. */
+        const tapControl = async (name) => {
+            const at = await page.evaluate((n) => window.rooftopRampage.getGuiControlCenter(n), name);
+            if (!at) return false;
+            await touch("touchStart", [[20, at.x, at.y]]);
+            await touch("touchEnd", []);
+            await page.waitForTimeout(500);
+            return true;
+        };
+        check(await tapControl("Button_Credits"), "Credits button on screen");
+        await page.waitForTimeout(2000);
+        fs.writeFileSync(path.join(shotDir, "touch-credits.png"), await page.screenshot());
+        check(await tapControl("CreditsBackButton"), "credits Back button on screen");
+        check(await page.evaluate(() => window.rooftopRampage.getGuiControlCenter("Button_OnePlayer")) !== null, "Back returns to the main menu");
 
         /* 2. Joystick directions. */
         const stick = boxes["#touchPad .touch-stick"];
@@ -127,7 +144,51 @@ const RELEASED = { x: 0, y: 0, jump: false, dash: false, light: false, medium: f
         await touch("touchCancel", []);
         check(same(await input(), RELEASED), "touchcancel releases everything");
 
-        /* 4. Landscape. */
+        /* 4. A one-player game started with every finger lifted: the joystick still drives player 1. The simulation is
+           stepped by hand; ticks stepped without inputs read the devices as live play does. */
+        /* Each session screen is saved as it is reached: SHOT_DIR/touch-character-select.png, touch-level-select.png and touch-battle.png. */
+        const stepToPhase = (phase) => page.evaluate((want) => {
+            const debug = window.rooftopRampage.debug;
+            for (let i = 0; i < 400 && debug.getPhase() !== want; i++) debug.stepSim([{ x: 0, y: 0, buttons: i % 10 === 5 ? 64 : 0 }]);
+            for (let i = 0; i < 30; i++) debug.stepSim([{ x: 0, y: 0, buttons: 0 }]);
+            return debug.getPhase();
+        }, phase);
+        const shoot = async (name) => { await page.waitForTimeout(400); fs.writeFileSync(path.join(shotDir, name), await page.screenshot()); };
+        await page.evaluate(() => {
+            const debug = window.rooftopRampage.debug;
+            debug.setSimPaused(true);
+            debug.beginSession(1, 7);
+            for (let i = 0; i < 30; i++) debug.stepSim([{ x: 0, y: 0, buttons: 0 }]);
+        });
+        await shoot("touch-character-select.png");
+        await stepToPhase("LevelSelect");
+        await shoot("touch-level-select.png");
+        await stepToPhase("Battle");
+        await page.evaluate(() => { for (let i = 0; i < 210; i++) window.rooftopRampage.debug.stepSim([{ x: 0, y: 0, buttons: 0 }]); });
+        await shoot("touch-battle.png");
+        const runRight = async () => {
+            const x0 = await page.evaluate(() => window.rooftopRampage.debug.getPlayerViews()[0].simX);
+            await touch("touchStart", [[12, sx, sy]]);
+            await touch("touchMove", [[12, sx + reach * 0.9, sy]]);
+            const x1 = await page.evaluate(() => {
+                const debug = window.rooftopRampage.debug;
+                for (let i = 0; i < 30; i++) debug.stepSim();
+                return debug.getPlayerViews()[0].simX;
+            });
+            await touch("touchEnd", []);
+            return x1 - x0;
+        };
+        const phase = await page.evaluate(() => window.rooftopRampage.debug.getPhase());
+        const moved = await runRight();
+        check(phase === "Battle" && moved > 0.5, `joystick right runs player 1 in a game started with no finger down (${phase}, moved ${moved.toFixed(2)})`);
+        const movedAgain = await runRight();
+        check(movedAgain > 0.5, `joystick still runs player 1 after the finger lifts and touches again (moved ${movedAgain.toFixed(2)})`);
+        await page.evaluate(() => {
+            const debug = window.rooftopRampage.debug;
+            debug.setSimPaused(false);
+        });
+
+        /* 5. Landscape. */
         await page.setViewportSize({ width: 844, height: 390 });
         await page.waitForTimeout(1500);
         const wide = await box("#renderCanvas");
@@ -137,7 +198,7 @@ const RELEASED = { x: 0, y: 0, jump: false, dash: false, light: false, medium: f
         check(wideStick && wideStick.y + wideStick.height <= 390, "landscape: joystick inside the screen");
         fs.writeFileSync(path.join(shotDir, "touch-landscape.png"), await page.screenshot());
 
-        /* 5. Exit. */
+        /* 6. Exit. */
         await page.locator("#stageExit").tap();
         await page.waitForTimeout(500);
         check(!(await page.evaluate(() => document.getElementById("stage").classList.contains("playing"))), "EXIT leaves play mode");

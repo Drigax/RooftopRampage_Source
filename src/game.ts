@@ -430,9 +430,10 @@ export class Game {
         return [[chooser], groups[0].filter((device) => device !== chooser)];
     }
 
-    /* A player at INDEX driven by the devices of GROUP. */
+    /* A player at INDEX driven by the devices of GROUP. Babylon drops a touch device when its finger lifts, so a device it
+       no longer lists keeps the source stored at connection; touch input is read from the touch gamepad, not the source. */
     private makePlayer(index: number, group: DeviceSource<any>[] | undefined, enabled: boolean, palette: number = index): Player {
-        const sources = (group ?? []).map((device) => this.deviceSourceManager.getDeviceSource(device.deviceType, device.deviceSlot));
+        const sources = (group ?? []).map((device) => this.deviceSourceManager.getDeviceSource(device.deviceType, device.deviceSlot) ?? device);
         const player = new Player(this, this.gameScene, index, sources[0] ?? null, enabled, sources[0]?.deviceType == DeviceType.Touch, palette);
         player.deviceSources = sources;
         return player;
@@ -1353,6 +1354,8 @@ createRenderEngine(canvas).then((engine) => {
         },
         /* The main menu or credits screen showing and its focused button's name, or null. */
         getMenuFocus: () => game.gameUI.getFocus(),
+        /* The page position of a GUI control's centre, for tapping it; read by tools/touch-check.js. */
+        getGuiControlCenter: (name: string) => game.gameUI.controlCenter(name),
         /* The open session menu, as its screen name plus a copy of its state, or null. */
         getMenu: () => game.menu ? {
             screen: game.menu instanceof CharacterSelectMenu ? "characterSelect" : game.menu instanceof LevelSelectMenu ? "levelSelect" : game.menu instanceof PauseMenu ? "pause" : "postGame",

@@ -144,6 +144,8 @@ export class GameUI {
             true,
             this._game.gameScene
           );
+        this._fitGuiToCanvas();
+        this._game.engine.onResizeObservable.add(() => this._fitGuiToCanvas());
 
         this.loadSounds();
         this.createStartMenu();
@@ -152,6 +154,85 @@ export class GameUI {
         this.createCreditsMenu();
         this.createHowToPlayMenu();
         this.hideGui();
+    }
+
+    /* The canvas width, in CSS pixels, that the GUI's pixel sizes are laid out for: the page's largest canvas. */
+    public static readonly GUI_DESIGN_WIDTH = 1100;
+    /* The smallest GUI scale, which keeps text readable on a phone. */
+    public static readonly GUI_MIN_SCALE = 0.5;
+
+    /* The GUI's scale: the canvas's CSS width over GUI_DESIGN_WIDTH, between GUI_MIN_SCALE and 1. */
+    public guiScale(): number {
+        const width = this._game.engine.getRenderingCanvas()?.clientWidth || GameUI.GUI_DESIGN_WIDTH;
+        return Math.min(1, Math.max(GameUI.GUI_MIN_SCALE, width / GameUI.GUI_DESIGN_WIDTH));
+    }
+
+    /* Scales the GUI's pixel sizes by guiScale. A canvas narrower than GUI_DESIGN_WIDTH renders at the device's pixel
+       ratio, up to 2, so the scaled-down text stays sharp; a wider one renders one pixel per CSS pixel. */
+    private _fitGuiToCanvas(): void {
+        const engine = this._game.engine;
+        const canvas = engine.getRenderingCanvas();
+        if (!canvas || canvas.clientWidth === 0) {
+            return;
+        }
+        const ratio = canvas.clientWidth < GameUI.GUI_DESIGN_WIDTH ? Math.min(window.devicePixelRatio || 1, 2) : 1;
+        if (engine.getHardwareScalingLevel() !== 1 / ratio) {
+            /* Resizes the engine, which calls this again with the ratio in place. */
+            engine.setHardwareScalingLevel(1 / ratio);
+            return;
+        }
+        this._guiOverlayTexture.idealWidth = canvas.clientWidth / this.guiScale();
+        this._guiOverlayTexture.idealHeight = 0;
+        this._fitCreditsText();
+    }
+
+    /* The page position, in CSS pixels, of the centre of the GUI control named NAME, or null when it is missing or hidden. */
+    public controlCenter(name: string): { x: number, y: number } | null {
+        const control = this._guiOverlayTexture.getControlByName(name);
+        const canvas = this._game.engine.getRenderingCanvas();
+        if (!control || !control.isVisible || !canvas) {
+            return null;
+        }
+        const rect = canvas.getBoundingClientRect();
+        const scale = rect.width / this._game.engine.getRenderWidth();
+        return { x: rect.left + control.centerX * scale, y: rect.top + control.centerY * scale };
+    }
+
+    /* The credits' largest font size; _fitCreditsText shrinks it until the text fits. */
+    private static readonly CREDITS_FONT_SIZE = 12;
+
+    /* Sets the credits' font to the largest size, in half-pixel steps from CREDITS_FONT_SIZE down to 4, at which the
+       wrapped text fits its box. PressStart2P is monospaced, so a line holds the box's width over the font size in
+       characters, and each line takes 1.7 times the font size (the face draws about 1.6); a word too long for a line makes the size too large. */
+    private _fitCreditsText(): void {
+        const canvas = this._game.engine.getRenderingCanvas();
+        const label = this._creditsLabel;
+        if (!label || !canvas || canvas.clientWidth === 0) {
+            return;
+        }
+        const idealWidth = this._guiOverlayTexture.idealWidth;
+        const boxWidth = idealWidth * 0.74;
+        const boxHeight = idealWidth * (canvas.clientHeight / canvas.clientWidth) * 0.8;
+        const paragraphs = label.text.split("\n").map((line) => line.split(" ").filter((word) => word.length > 0));
+        const longest = Math.max(...paragraphs.map((words) => Math.max(0, ...words.map((word) => word.length))));
+        const lineCount = (columns: number) => paragraphs.reduce((count, words) => {
+            let lines = 1, used = 0;
+            for (const word of words) {
+                const needed = used === 0 ? word.length : used + 1 + word.length;
+                if (needed > columns && used > 0) {
+                    lines++;
+                    used = word.length;
+                } else {
+                    used = needed;
+                }
+            }
+            return count + lines;
+        }, 0);
+        let size = GameUI.CREDITS_FONT_SIZE;
+        while (size > 4 && (longest * size > boxWidth || lineCount(Math.floor(boxWidth / size)) * size * 1.7 > boxHeight)) {
+            size -= 0.5;
+        }
+        label.fontSize = size;
     }
 
     private loadSounds(){
@@ -225,7 +306,7 @@ export class GameUI {
         this._onlineButton = Button.CreateImageWithCenterTextButton("Button_Online", "Online", "./Sprites/OnlineButton.png");
         this._onlineButton.paddingTop = 0;
         this._onlineButton.paddingBottom = 3;
-        this._onlineButton.textBlock.paddingLeft = "5%";
+        this._onlineButton.textBlock.paddingLeft = "16%";
         this._onlineButton.textBlock.fontSize = 14;
         this._onlineButton.textBlock.fontFamily = "PressStart2P";
         this._onlineButton.color = "transparent";
@@ -256,7 +337,7 @@ export class GameUI {
                                                                           "./Sprites/OnePlayerButton.png");
         this._onePlayerButton.paddingTop = 0;
         this._onePlayerButton.paddingBottom = 3;
-        this._onePlayerButton.textBlock.paddingLeft = "5%";
+        this._onePlayerButton.textBlock.paddingLeft = "16%";
         this._onePlayerButton.textBlock.fontSize = 14;
         this._onePlayerButton.textBlock.fontFamily = "PressStart2P";
         this._onePlayerButton.color = "transparent";
@@ -274,6 +355,7 @@ export class GameUI {
                                                                         "./Sprites/TwoPlayerButton.png");
         this._twoPlayerButton.paddingTop = 0;
         this._twoPlayerButton.paddingBottom = 3;
+        this._twoPlayerButton.textBlock.paddingLeft = "16%";
         this._twoPlayerButton.textBlock.fontSize = 14;
         this._twoPlayerButton.textBlock.fontFamily = "PressStart2P";
         this._twoPlayerButton.color = "transparent";
@@ -291,6 +373,7 @@ export class GameUI {
                                                                        "./Sprites/HowToPlayButton.png");
         this._howToPlayButton.paddingTop = 0;
         this._howToPlayButton.paddingBottom = 3;
+        this._howToPlayButton.textBlock.paddingLeft = "16%";
         this._howToPlayButton.textBlock.fontSize = 14;
         this._howToPlayButton.textBlock.fontFamily = "PressStart2P";
         this._howToPlayButton.color = "transparent";
@@ -307,6 +390,7 @@ export class GameUI {
                                                                      "./Sprites/CreditsButton.png");
         this._creditsButton.paddingTop = 0;
         this._creditsButton.paddingBottom = 3;
+        this._creditsButton.textBlock.paddingLeft = "16%";
         this._creditsButton.textBlock.fontSize = 14;
         this._creditsButton.textBlock.fontFamily = "PressStart2P";
         this._creditsButton.color = "transparent";
@@ -824,31 +908,40 @@ export class GameUI {
         this._guiOverlayTexture.addControl(this._creditsMenuBackgroundImage);
         this._creditsMenuBackgroundImage.zIndex = -1;
 
-        this._creditsLabel = new TextBlock("CreditsTextLabel",
-        "Programming - Nicholas \"Drigax\" Barlow \r\n\
-         Character Design - Nicholas \"Drigax\" Barlow\r\n\
-         Environment Design - Nicholas \"Drigax\" Barlow\r\n\
-         A generally awesome person - Nicholas \"Drigax\" Barlow\r\n\r\n\
-         Title Music - \"Street Fighter\" by MelziTrap\r\n\
-                https://youtube.com/Melzi%20Trap\r\n\r\n\
-         Battle Music - \"HIDDEN\" by Natsu Fuji\r\n\
-                https://www.youtube.com/user/NatsuTheProducer\r\n\r\n\
-         Sound Effects provided graciously by https://Sonniss.com - GDC Audio Bundles\r\n\
-         Additional free Sound Effects provided by https://www.felsliyanstudios.com\r\n\
-         Other free Sound Effects provided by Music & Sounds Effect Library\r\n\
-                https://www.youtube.com/channel/UCb-iLJ2ifYw0mV8AaAa1fFA\r\n\r\n\
-         HDR images provided by graciously by Andreas Mischok via HDRIhaven.com \r\n\
-                https://hdrihaven.com/hdris/?a=Andreas%20Mischok\r\n\r\n\
-         \"PressStart2P\" font provided by Cody \"CodeMan38\" Boisclair\r\n\
-                via http://zone38.net/font/\r\n\r\n\
-         And of course powered by the amazing Babylon.js web engine!");
+        this._creditsLabel = new TextBlock("CreditsTextLabel", [
+            "Programming - Nicholas \"Drigax\" Barlow",
+            "Character Design - Nicholas \"Drigax\" Barlow",
+            "Environment Design - Nicholas \"Drigax\" Barlow",
+            "A generally awesome person - Nicholas \"Drigax\" Barlow",
+            "",
+            "Title Music - \"Street Fighter\" by MelziTrap",
+            "https://youtube.com/Melzi%20Trap",
+            "",
+            "Battle Music - \"HIDDEN\" by Natsu Fuji",
+            "https://www.youtube.com/user/NatsuTheProducer",
+            "",
+            "Sound Effects provided graciously by https://Sonniss.com - GDC Audio Bundles",
+            "Additional free Sound Effects provided by https://www.felsliyanstudios.com",
+            "Other free Sound Effects provided by Music & Sounds Effect Library",
+            "https://www.youtube.com/channel/UCb-iLJ2ifYw0mV8AaAa1fFA",
+            "",
+            "HDR images provided by graciously by Andreas Mischok via HDRIhaven.com",
+            "https://hdrihaven.com/hdris/?a=Andreas%20Mischok",
+            "",
+            "\"PressStart2P\" font provided by Cody \"CodeMan38\" Boisclair",
+            "via http://zone38.net/font/",
+            "",
+            "And of course powered by the amazing Babylon.js web engine!"].join("\n"));
         this._guiOverlayTexture.addControl(this._creditsLabel);
         this._creditsLabel.fontFamily = "PressStart2P";
-        this._creditsLabel.fontSize = 12;
+        this._creditsLabel.fontSize = GameUI.CREDITS_FONT_SIZE;
+        this._creditsLabel.textWrapping = true;
+        /* The text box spans 23% to 97% of the width, clear of the Back button in the top-left 20%. */
         this._creditsLabel.top = "0%";
-        this._creditsLabel.left = "0%";
-        this._creditsLabel.width = "80%";
+        this._creditsLabel.left = "10%";
+        this._creditsLabel.width = "74%";
         this._creditsLabel.height = "80%";
+        this._fitCreditsText();
 
         this._creditsBackButton = Button.CreateImageOnlyButton("CreditsBackButton", "./Sprites/BackButton.png");
         this._creditsBackButton.width = "20%";
