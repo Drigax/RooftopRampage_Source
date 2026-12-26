@@ -31,6 +31,17 @@ export class Gunman extends Player {
     protected _reloadAnimation: AnimationState = new AnimationState();
     protected _wallRunAnimation: AnimationState = new AnimationState();
     protected _wallRunFlipAnimation: AnimationState = new AnimationState();
+    protected _leanBackAnimation: AnimationState = new AnimationState();
+    /* Ticks into the flip-off stance after which an attack, dash or steer ends it. */
+    public static readonly FLIP_OFF_CONTROL_TICKS = 6;
+    /* The lean-back dodge's invulnerable ticks and the hittable ticks rising back up after them. */
+    public static readonly LEAN_INVULNERABLE_TICKS = 14;
+    public static readonly LEAN_RECOVERY_TICKS = 10;
+    /* Sprite color while the invulnerability flash is lit; above 1 brightens the texture. */
+    public static readonly INVULNERABLE_FLASH = 2.5;
+    protected _wallRunJumpHeld = false; /* jump was held when the wall run started and has not been released since */
+    protected _flipOffTicks = 0;
+    protected _leanTicks = 0;
 
     protected _light1Attack: Attack = new Attack();
     protected _light2Attack: Attack = new Attack();
@@ -813,15 +824,23 @@ export class Gunman extends Player {
             gunman._wallRanAlready = true;
             gunman._canMove = false;
             gunman._canTransition = false;
-            gunman._canBeHit = true;
+            gunman._canBeHit = false;
             gunman._canWallRun = true;
             gunman._wallRunSpeedCurrent = gunman._wallRunSpeed;
+            gunman._wallRunJumpHeld = gunman._jumpInput;
         }
+        /* Invulnerable on the wall. A fresh jump press, away, or running out of speed flips off the wall; letting go of the
+           stick drops him into the fall with no push. A jump held from before the run counts only once released. */
         this._wallRunAnimation.update = () => {
             this._wallRunSpeedCurrent -= this._deltaTime * this._wallRunSpeedSlowdownRate;
-            /* Allow the player to stop wall running when wallRun is released */
-            if (!this._isPressingForward() || this._wallRunSpeedCurrent <= 0){
+            if (!this._jumpInput) {
+                this._wallRunJumpHeld = false;
+            }
+            const jumpPressed = this._jumpInput && !this._wallRunJumpHeld;
+            if (jumpPressed || this._isPressingAway() || this._wallRunSpeedCurrent <= 0){
                 this._changeAnimationState(this._wallRunFlipAnimation);
+            } else if (!this._isPressingForward()){
+                this._changeAnimationState(this._fallAnimation);
             }
         }
         this._wallRunAnimation.onAnimationEnd = () => {
@@ -848,17 +867,20 @@ export class Gunman extends Player {
             this.playAnimation();
             gunman._canMove = false;
             gunman._canTransition = false;
-            gunman._canBeHit = true;
+            gunman._canBeHit = false;
             gunman._canWallRun = true;
+            gunman._flipOffTicks = 0;
             gunman._wallJumpSpeedCurrent.copyFrom(gunman._wallJumpSpeed);
             Player._playSound(Player._jumpSound);
         }
+        /* The flip-off stance stays invulnerable until it ends. From FLIP_OFF_CONTROL_TICKS in, an attack, dash or steer
+           ends it early into the fall, where the same tick's input picks the move. */
         this._wallRunFlipAnimation.update = () => {
-            this._wallJumpTimerElapsed -= this._deltaTime;
             this._wallJumpSpeedCurrent.copyFromFloats(this._wallJumpSpeedCurrent.x, this._wallJumpSpeedCurrent.y - this._deltaTime * this._wallJumpSpeedSlowdownRate, this._wallJumpSpeedCurrent.z);
-            /* Allow the player to stop wall running when wallRun is released */
-            if (this._wallJumpTimerElapsed <= 0){
-                this._changeAnimationState(this._wallRunFlipAnimation);
+            this._flipOffTicks++;
+            if (this._flipOffTicks >= Gunman.FLIP_OFF_CONTROL_TICKS && (this._lightAttackInput || this._mediumInput || this._heavyInput
+                    || this._dashInput || this._moveInput.x != 0)){
+                this._changeAnimationState(this._fallAnimation);
             }
         }
         this._wallRunFlipAnimation.doesMovement = true;
@@ -872,6 +894,47 @@ export class Gunman extends Player {
         this._wallRunFlipAnimation.stop = function () {
             this._wallJumpSpeedCurrent = 0;
         }
+
+        /* Lean-back dodge: grounded down + dash leans back on the spot, invulnerable for LEAN_INVULNERABLE_TICKS, then
+           rises for LEAN_RECOVERY_TICKS, hittable. Shares the dash cooldown. Plays the idle cells until its own art exists. */
+        this._leanBackAnimation.player = this;
+        this._leanBackAnimation.spritePlayer = this._spritePlayer;
+        this._leanBackAnimation.from = 0;
+        this._leanBackAnimation.to = 17;
+        this._leanBackAnimation.speed = 100;
+        this._leanBackAnimation.canCancelAfter = 0;
+        this._leanBackAnimation.loop = true;
+        this._leanBackAnimation.start = function () {
+            this.playAnimation();
+            gunman._canMove = false;
+            gunman._canTransition = false;
+            gunman._canJump = false;
+            gunman._canBeHit = false;
+            gunman._canWallRun = false;
+            gunman._leanTicks = 0;
+            Player._playSound(Player._dashSound);
+        };
+        this._leanBackAnimation.update = () => {
+            this._leanTicks++;
+            if (this._leanTicks >= Gunman.LEAN_INVULNERABLE_TICKS){
+                this._canBeHit = true;
+            }
+            if (this._leanTicks >= Gunman.LEAN_INVULNERABLE_TICKS + Gunman.LEAN_RECOVERY_TICKS){
+                this._changeAnimationState(this._idleAnimation);
+            }
+        };
+        this._leanBackAnimation.doesMovement = true;
+        this._leanBackAnimation.doMovement = () => {
+            this._velocity.copyFromFloats(0, 0, 0);
+        };
+        this._leanBackAnimation.stop = () => {
+            this._dashCooldownTimerElapsed = this._dashCooldownTimer;
+        };
+    }
+
+    /* Whether the stick points away from the way the gunman faces. */
+    protected _isPressingAway(): boolean {
+        return this._flipped ? this._moveInput.x > 0 : this._moveInput.x < 0;
     }
 
     protected _resetKit(): void {
@@ -940,6 +1003,8 @@ export class Gunman extends Player {
                     this._changeAnimationState(this._jumpShootGunAttack);
                 }
             }
+        } else if (this._grounded && this._dashInput && this._moveInput.y < 0 && this._dashCooldownTimerElapsed <= 0) {
+            this._changeAnimationState(this._leanBackAnimation);
         } else {
             return false;
         }
@@ -1005,6 +1070,19 @@ export class Gunman extends Player {
 
     protected _syncKitView(): void {
         this._syncReloadMeter();
+        this._syncInvulnerableFlash();
+    }
+
+    /* Brightens the sprite on alternate 1/30 s steps while the dash, the wall run, the flip-off stance or the lean-back
+       dodge keeps the gunman from being hit. */
+    protected _syncInvulnerableFlash(): void {
+        const state = this._currentAnimation;
+        const evading = state === this._dashAnimation || state === this._wallRunAnimation || state === this._wallRunFlipAnimation
+            || state === this._leanBackAnimation;
+        if (evading && !this._canBeHit && Math.floor(performance.now() / (1000 / 30)) % 2 === 0) {
+            const color = this._spritePlayer.color;
+            color.r = color.g = color.b = Gunman.INVULNERABLE_FLASH;
+        }
     }
 
     protected _disposeKitView(): void {
@@ -1015,19 +1093,22 @@ export class Gunman extends Player {
     }
 
     protected _kitViewState(): object {
-        return { ammo: this._ammoCount, reloadProgress: this._reloadProgress, reloading: this._currentAnimation === this._reloadAnimation };
+        return { ammo: this._ammoCount, reloadProgress: this._reloadProgress, reloading: this._currentAnimation === this._reloadAnimation,
+            canBeHit: this._canBeHit, wallRunning: this._currentAnimation === this._wallRunAnimation,
+            flippingOff: this._currentAnimation === this._wallRunFlipAnimation, leaning: this._currentAnimation === this._leanBackAnimation };
     }
 
     protected _simBools(): string[] {
         return ["_jumpInput", "_dashInput", "_lightAttackInput", "_mediumInput", "_heavyInput",
         "_enabled", "_dead", "_canMove", "_canTransition", "_canJump", "_grounded", "_canBeHit", "_gunShotPlayed", "_canWallRun",
         "_wallRanAlready", "_facingWall", "_isWallRunning", "_wallRunningJump", "_isWallStuck", "_flipped",
-        "_animLoop", "_animPlaying"];
+        "_animLoop", "_animPlaying", "_wallRunJumpHeld"];
     }
     protected _simNumbers(): string[] {
         return ["_hitTimer", "_ammoCount", "_health", "_dieTimerCurrent", "_stocks", "_separation",
         "_jumpSpeedCurrent", "_dashTimerElapsed", "_dashCooldownTimerElapsed", "_dashDirection", "_wallRunSpeedCurrent",
-        "_wallJumpTimerElapsed", "_jumpTimerElapsed", "_pendingShot", "_reloadProgress", "_animFrame", "_animFrom", "_animTo", "_animDirection", "_animDelay", "_animTime"];
+        "_wallJumpTimerElapsed", "_jumpTimerElapsed", "_pendingShot", "_reloadProgress", "_animFrame", "_animFrom", "_animTo", "_animDirection", "_animDelay", "_animTime",
+        "_flipOffTicks", "_leanTicks"];
     }
     protected _simVectors(): string[] {
         return ["_position", "_velocity", "_knockbackDirection", "_moveInput", "_wallJumpSpeedCurrent",
@@ -1039,7 +1120,7 @@ export class Gunman extends Player {
         return [this._idleAnimation, this._runAnimation, this._jumpAnimation, this._fallAnimation, this._hitAnimation,
             this._landAnimation, this._dashAnimation, this._drawGunAnimation, this._holsterGunAnimation, this._wallRunAnimation, this._wallRunFlipAnimation, this._dieAnimation,
             this._reloadAnimation,
-            ...this.attackTable()];
+            ...this.attackTable(), this._leanBackAnimation];
     }
 
     /* Every attack, in a fixed order, so a snapshot or a pending hit can name one by index. */

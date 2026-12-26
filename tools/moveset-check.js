@@ -24,8 +24,14 @@
  *   - the HUD reload panel: over 12 frames of a reload, its hopping letters reach above the panel in some frame and
  *     keep about the same count of dark pixels in every frame (within 15%), so no letter is clipped.
  *   - the armor cue: two ticks into a launcher, player 1 is armored on cell 109 and its sprite is tinted gold.
+ *   - the lean-back dodge (grounded down + dash): 24 ticks in place, invulnerable for the first 14; a jab 6 ticks in
+ *     misses and one 18 ticks in lands.
+ *   - the wall run: invulnerable on the wall; a jump held from before the run does not flip; running out of speed,
+ *     away, or a fresh jump press flips off, invulnerable; letting go of the stick drops into the fall, hittable; light
+ *     in the flip-off's first ticks is ignored, and from its 6th tick ends it in the jump kick.
+ *   - the invulnerability flash: during a lean-back dodge and a dash the sprite alternates brightened and plain frames.
  * It also saves SHOT_DIR/armor.png, a frame of that launcher, SHOT_DIR/bullet.png, a frame with a bullet 6 ticks into its flight, and SHOT_DIR/reload.png, a frame
- * with the reload meter about half full.
+ * with the reload meter about half full, and SHOT_DIR/lean.png, a frame of the lean-back dodge.
  *
  * Usage: node tools/moveset-check.js [BUILD_DIR=dist-test] [SHOT_DIR=smoke-shots]
  *   npm run build:test && npm run moveset
@@ -44,7 +50,7 @@ const shotDir = path.resolve(process.argv[3] || "smoke-shots");
 function movesInPage() {
     const rr = window.rooftopRampage;
     const debug = rr.debug;
-    const CONFIRM = 64, JUMP = 1, LIGHT = 4, MEDIUM = 8, HEAVY = 16;
+    const CONFIRM = 64, JUMP = 1, DASH = 2, LIGHT = 4, MEDIUM = 8, HEAVY = 16;
     const idle = { x: 0, y: 0, buttons: 0 };
     const out = { moves: {}, phases: [] };
     debug.setSimPaused(true);
@@ -221,6 +227,62 @@ function movesInPage() {
         return { gap, wallX, p1x: p1.x, p2x: p2.x, separation: Math.abs(p1.x - p2.x), sameSide: p1.x > p2.x };
     };
     out.getupWall = [getupNearWall(3.5), getupNearWall(1)];
+    /* Lean-back dodge: player 2's jab lands 6 ticks into the lean (invulnerable) or 18 ticks in (rising, hittable). */
+    const leanInput = { x: 0, y: -127, buttons: DASH };
+    play("down + dash, jabbed 6 ticks in", leanInput, { hold: 2, p1At: jabLands - 6, p2Input: { x: 0, y: 0, buttons: LIGHT }, p2At: 0 });
+    play("down + dash, jabbed 18 ticks in", leanInput, { hold: 2, p1At: jabLands - 18, p2Input: { x: 0, y: 0, buttons: LIGHT }, p2At: 0 });
+    {
+        startBattle();
+        debug.placePlayer(0, -3);
+        debug.placePlayer(1, 3);
+        for (let i = 0; i < 30; i++) debug.stepSim([idle, idle]);
+        const x0 = debug.getPlayerViews()[0].simX;
+        let leanTicks = 0, invulnerable = 0;
+        for (let t = 0; t < 40; t++) {
+            debug.stepSim([t < 2 ? leanInput : idle, idle]);
+            const v = debug.getPlayerViews()[0];
+            if (v.leaning) { leanTicks++; if (!v.canBeHit) invulnerable++; }
+        }
+        out.lean = { leanTicks, invulnerable, moved: debug.getPlayerViews()[0].simX - x0 };
+    }
+    /* Wall run: player 1 jumps at the left wall holding toward it. SCRIPT gives the input for each tick of the run
+       (counted from its first tick), or null to keep holding jump and toward the wall. Only the first run and flip are
+       measured: a held jump jumps again after landing. */
+    const wallRun = (script) => {
+        startBattle();
+        debug.placePlayer(0, -100);
+        debug.placePlayer(1, 3);
+        for (let i = 0; i < 30; i++) debug.stepSim([idle, idle]);
+        for (let i = 0; i < 3; i++) debug.stepSim([{ x: -127, y: 0, buttons: 0 }, idle]);
+        const hold = { x: -127, y: 0, buttons: JUMP };
+        const log = [];
+        let runStart = -1;
+        for (let t = 0; t < 100; t++) {
+            const input = runStart >= 0 ? (script(t - runStart) || hold) : hold;
+            debug.stepSim([input, idle]);
+            const v = debug.getPlayerViews()[0];
+            if (runStart < 0 && v.wallRunning) runStart = t;
+            log.push({ s: v.wallRunning ? "run" : v.flippingOff ? "flip" : "other", hit: v.canBeHit, cell: v.simFrame });
+        }
+        const states = log.map((e) => e.s);
+        const firstFlip = states.indexOf("flip");
+        const afterRun = states.findIndex((s, i) => i > runStart && s !== "run");
+        return {
+            runStart, runTicks: afterRun >= 0 ? afterRun - runStart : -1, flipTicks: firstFlip >= 0 ? Math.max(0, log.slice(firstFlip).findIndex((e) => e.s !== "flip")) : 0,
+            hittableOnWall: log.filter((e) => e.s !== "other" && e.hit).length,
+            afterRun: afterRun >= 0 ? log[afterRun] : null,
+            afterFlip: firstFlip >= 0 ? log.slice(firstFlip).find((e) => e.s !== "flip") || null : null,
+            flipLasted: firstFlip >= 0 ? log.slice(firstFlip).findIndex((e) => e.s !== "flip") : -1
+        };
+    };
+    out.wallRun = {
+        hold: wallRun(() => null),
+        release: wallRun((i) => i >= 5 ? idle : null),
+        away: wallRun((i) => i >= 5 ? { x: 127, y: 0, buttons: 0 } : null),
+        jump: wallRun((i) => i >= 5 && i < 7 ? { x: -127, y: 0, buttons: 0 } : i >= 7 ? { x: -127, y: 0, buttons: JUMP } : null),
+        awayEarlyLight: wallRun((i) => i === 5 ? { x: 127, y: 0, buttons: 0 } : i > 5 && i < 9 ? { x: 0, y: 0, buttons: LIGHT } : i >= 5 ? idle : null),
+        awayLateLight: wallRun((i) => i === 5 ? { x: 127, y: 0, buttons: 0 } : i >= 13 && i < 16 ? { x: 0, y: 0, buttons: LIGHT } : i >= 5 ? idle : null)
+    };
     play("medium, jabbed", { x: 0, y: 0, buttons: MEDIUM }, { p2Input: { x: 0, y: 0, buttons: LIGHT }, p2At: 0 });
     return out;
 }
@@ -368,6 +430,43 @@ const groundedShot = (from, to) => [...range(251, 255), ...range(from, to), ...r
         console.log(`armor screenshot: ${path.join(shotDir, "armor.png")}, cell ${armorView.simFrame}, armored ${armorView.armored}, tint ${armorTint.map((c) => c.toFixed(2)).join(",")}`);
         check(armorView.armored && armorView.simFrame === 109 && armorTint[2] < 0.9,
             `armor cue: expected an armored launcher on cell 109 drawn with a gold tint, got ${JSON.stringify({ armored: armorView.armored, cell: armorView.simFrame, tint: armorTint, phase: armorView.phase, grounded: armorView.grounded })}`);
+        /* Invulnerability flash: during a lean-back dodge, sampled over real frames, the sprite is drawn brightened on some. */
+        await page.evaluate(() => {
+            const debug = window.rooftopRampage.debug;
+            const idle = { x: 0, y: 0, buttons: 0 };
+            debug.beginSession(2, 7);
+            for (let i = 0; i < 400 && debug.getPhase() !== "Battle"; i++) { const b = { x: 0, y: 0, buttons: i % 10 === 5 ? 64 : 0 }; debug.stepSim([b, b]); }
+            for (let i = 0; i < 240; i++) debug.stepSim([idle, idle]);
+            debug.placePlayer(0, -1);
+            debug.placePlayer(1, 2);
+            for (let i = 0; i < 30; i++) debug.stepSim([idle, idle]);
+            for (let i = 0; i < 4; i++) debug.stepSim([{ x: 0, y: -127, buttons: 2 }, idle]);
+        });
+        /* Player 1's tint on each of the next 24 rendered frames. */
+        const sampleTints = () => page.evaluate(() => new Promise((resolve) => {
+            const tints = [];
+            const frame = () => {
+                tints.push(window.rooftopRampage.debug.getPlayerViews()[0].tint[0]);
+                if (tints.length < 24) requestAnimationFrame(frame); else resolve(tints);
+            };
+            requestAnimationFrame(frame);
+        }));
+        const flashTints = await sampleTints();
+        await page.screenshot({ path: path.join(shotDir, "lean.png") });
+        console.log(`invulnerability flash: tints ${flashTints.map((c) => c.toFixed(1)).join(",")}, screenshot ${path.join(shotDir, "lean.png")}`);
+        check(flashTints.some((c) => c > 1.5) && flashTints.some((c) => c <= 1),
+            `invulnerability flash: expected the lean-back dodge to alternate brightened and plain frames, got ${flashTints.join(",")}`);
+        const dashState = await page.evaluate(() => {
+            const debug = window.rooftopRampage.debug;
+            const idle = { x: 0, y: 0, buttons: 0 };
+            for (let i = 0; i < 60; i++) debug.stepSim([idle, idle]);
+            for (let i = 0; i < 2; i++) debug.stepSim([{ x: 127, y: 0, buttons: 2 }, idle]);
+            return debug.getPlayerViews()[0].canBeHit;
+        });
+        const dashTints = await sampleTints();
+        console.log(`dash flash: unhittable ${!dashState}, tints ${dashTints.map((c) => c.toFixed(1)).join(",")}`);
+        check(!dashState && dashTints.some((c) => c > 1.5) && dashTints.some((c) => c <= 1),
+            `invulnerability flash: expected the dash to alternate brightened and plain frames, got ${JSON.stringify({ canBeHit: dashState, dashTints })}`);
         const rl = r.reload;
         console.log(`ammo and reload: ${JSON.stringify(rl)}`);
         check(rl.ammoStart === 6 && rl.ammoAfterSix === 0, `ammo: expected 6 bullets, empty after six shots, got ${JSON.stringify(rl)}`);
@@ -404,6 +503,25 @@ const groundedShot = (from, to) => [...range(251, 255), ...range(from, to), ...r
             `getup near a wall: expected the opponent 3.5 units away to stay against the wall, got ${JSON.stringify(far)}`);
         check(!near.sameSide && Math.abs(near.separation - 4) < 0.01,
             `getup near a wall: expected the opponent 1 unit away to move 4 units to the other side, got ${JSON.stringify(near)}`);
+        const leanEarly = r.moves["down + dash, jabbed 6 ticks in"], leanLate = r.moves["down + dash, jabbed 18 ticks in"];
+        console.log(`lean-back dodge: ${JSON.stringify(r.lean)}, jabbed 6 ticks in: ${leanEarly.p1Damage}, 18 ticks in: ${leanLate.p1Damage}`);
+        check(r.lean.leanTicks === 24 && r.lean.invulnerable === 14 && Math.abs(r.lean.moved) < 0.001,
+            `lean-back dodge: expected 24 ticks leaning in place, invulnerable through its 14th tick, got ${JSON.stringify(r.lean)}`);
+        check(leanEarly.p1Damage === 0, `lean-back dodge: expected a jab 6 ticks in to miss, got ${JSON.stringify(leanEarly)}`);
+        check(leanLate.p1Damage === 500, `lean-back dodge: expected a jab 18 ticks in, while rising, to land, got ${JSON.stringify(leanLate)}`);
+        const wr = r.wallRun;
+        console.log(`wall run: ${JSON.stringify(wr)}`);
+        check(wr.hold.runStart >= 0 && wr.hold.runTicks > 20 && wr.hold.hittableOnWall === 0 && wr.hold.flipTicks > 0 && wr.hold.afterFlip && wr.hold.afterFlip.hit,
+            `wall run: expected a long invulnerable run (a jump held from before does not flip), an invulnerable flip-off when speed runs out, and a hittable fall after, got ${JSON.stringify(wr.hold)}`);
+        check(wr.release.afterRun && wr.release.afterRun.s === "other" && wr.release.afterRun.hit && wr.release.flipTicks === 0,
+            `wall run: expected letting go of the stick to drop into the fall with no flip, got ${JSON.stringify(wr.release)}`);
+        check(wr.away.afterRun && wr.away.afterRun.s === "flip" && !wr.away.afterRun.hit,
+            `wall run: expected away to flip off the wall, invulnerable, got ${JSON.stringify(wr.away)}`);
+        check(wr.jump.afterRun && wr.jump.afterRun.s === "flip" && wr.jump.runTicks <= 9,
+            `wall run: expected a fresh jump press to flip off the wall, got ${JSON.stringify(wr.jump)}`);
+        check(wr.awayEarlyLight.flipLasted > 8 && wr.awayLateLight.flipLasted > 0 && wr.awayLateLight.flipLasted < wr.awayEarlyLight.flipLasted
+            && wr.awayLateLight.afterFlip.cell >= 49 && wr.awayLateLight.afterFlip.cell <= 57,
+            `wall run: expected light in the flip-off's first ticks to be ignored and light from its 6th tick to end it in the jump kick, got ${JSON.stringify({ early: wr.awayEarlyLight, late: wr.awayLateLight })}`);
         const spin = r.moves["air medium"], kick = r.moves["air light"];
         check(Math.abs(spin.rise - kick.rise) < 0.01, `air medium: expected the spin kick to rise as the air light kick does (${kick.rise.toFixed(2)}), got ${spin.rise.toFixed(2)}`);
         const plain = r.moves["medium, jabbed"];
