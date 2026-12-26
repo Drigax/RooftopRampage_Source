@@ -841,6 +841,11 @@ export class GameUI {
         });
     }
 
+    /* Shows PLAYER's ammo boxes for a fighter with a gun and hides them for one without. */
+    public setPlayerGun(player: number, hasGun: boolean): void {
+        (this._ammoPips[player] || []).forEach((pip) => { pip.alpha = hasGun ? 1 : 0; });
+    }
+
     /* Shows PLAYER's first AMMO boxes as loaded and the rest as spent. */
     public setPlayerAmmo(player: number, ammo: number): void {
         (this._ammoPips[player] || []).forEach((pip, round) => {

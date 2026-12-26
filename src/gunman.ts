@@ -20,7 +20,7 @@ export class Gunman extends Player {
         new Vector3(0.53, 0.53, 0), new Vector3(0, 0.75, 0), new Vector3(-0.53, 0.53, 0)];
 
     protected _gunShotPlayed: boolean = false; /* the current shoot attack has fired its bullet */
-    protected _pendingShot = -1; /* attackTable index of the grounded shot the draw animation leads into */
+    protected _pendingShot = -1; /* attackTable index of the grounded shot the draw animation leads into; during the standing shot, the crouched shot's index queues a cancel into it */
     protected _ammoCount: number = Gunman.MAX_AMMO;
     protected _reloadProgress = 0; /* seconds reloaded so far; kept when the reload is cancelled, cleared when it completes */
     protected _reloadMeter: TransformNode | null = null; /* the radial reload meter; presentation only */
@@ -385,7 +385,6 @@ export class Gunman extends Player {
         this._heavyLauncherAttack.hitCastOffsets = [new Vector3(0, 0.2, 0), new Vector3(0, 1.05, 0)];
         this._heavyLauncherAttack.hitCastVectors = [new Vector3(0.64, 0.72, 0), new Vector3(0.15, 1, 0), new Vector3(0.75, 0.85, 0),
             new Vector3(1.15, 0.3, 0), new Vector3(-0.35, 0.8, 0)];
-        this._heavyLauncherAttack.hitsOncePerUse = true;
         this._heavyLauncherAttack.hitstun = 0.25;
         this._heavyLauncherAttack.launchDirection = new Vector3(1, 10, 0);
         this._heavyLauncherAttack.damage = 1000;
@@ -511,7 +510,6 @@ export class Gunman extends Player {
         this._jumpSpinKickAttack.startupFrame = 115;
         this._jumpSpinKickAttack.activeFrame = 119;
         this._jumpSpinKickAttack.recoveryFrame = 122;
-        this._jumpSpinKickAttack.hitsOncePerUse = true;
 
         /* Flip kick: up + medium in the air. One hit ray per active cell sweeps FLIP_KICK_SWEEP from beneath the
            player, around the front, to behind the head. Plays the jump kick's cells until its own art exists. */
@@ -552,7 +550,6 @@ export class Gunman extends Player {
         this._jumpFlipKickAttack.startupFrame = 49;
         this._jumpFlipKickAttack.activeFrame = 50;
         this._jumpFlipKickAttack.recoveryFrame = 56;
-        this._jumpFlipKickAttack.hitsOncePerUse = true;
 
         /* */
 
@@ -944,6 +941,18 @@ export class Gunman extends Player {
 
     /* A dash cancels the reload; nothing else leaves it until it completes. */
     protected _kitPreemptTransition(): boolean {
+        /* Down + heavy at any point in the standing shot, held or tapped, queues a cancel into the crouched shot in
+           _pendingShot (free once the draw has used it); the cancel happens once the bullet is out, the gun already drawn. */
+        if (this._currentAnimation === this._shootGunAttack) {
+            const crouch = this.attackTable().indexOf(this._crouchShootGunAttack);
+            if (this._heavyInput && this._moveInput.y < 0) {
+                this._pendingShot = crouch;
+            }
+            if (this._pendingShot === crouch && this._animFrame >= this._shootGunAttack.recoveryFrame && this._ammoCount > 0) {
+                this._changeAnimationState(this._crouchShootGunAttack);
+                return true;
+            }
+        }
         if (this._currentAnimation !== this._reloadAnimation) {
             return false;
         }
@@ -1027,9 +1036,7 @@ export class Gunman extends Player {
         if (!Player.presentationMuted) {
             this._game.effects.shellEject(this._faced(attack.hitCastOffsets[0], new Vector3()).addInPlace(this._position), this._flipped);
         }
-        const position = this._faced(attack.hitCastOffsets[0], new Vector3()).addInPlace(this._position);
-        const velocity = this._faced(attack.hitCastVectors[0], new Vector3()).normalize().scaleInPlace(Player.PROJECTILE_SPEED);
-        this._projectiles.push({ position, velocity, attack: this.attackTable().indexOf(attack), life: Player.PROJECTILE_LIFE });
+        this._spawnProjectile(attack, attack.hitCastOffsets[0], attack.hitCastVectors[0], Player.PROJECTILE_SPEED, Player.PROJECTILE_LIFE);
     }
 
     /* Draws the radial reload meter above the player's head while a reload is under way or paused: a ring of
@@ -1143,6 +1150,10 @@ export class Gunman extends Player {
     /* Reload progress from 0 to 1; kept while a cancelled reload waits to resume. */
     public getReloadFraction(): number {
         return this._reloadProgress / Gunman.RELOAD_TIME;
+    }
+
+    public getMaxAmmo(): number {
+        return Gunman.MAX_AMMO;
     }
 
     public getAmmo(): number {

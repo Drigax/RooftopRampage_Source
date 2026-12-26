@@ -219,12 +219,13 @@ const SCENARIOS = {
         }
         await wait(seconds * 1000);
         const s = await Promise.all(pages.map(stats));
-        s.forEach((x, i) => console.log(`  ${i ? "second" : "first "}: ${JSON.stringify({ ticks: x.ticks, rollbacks: x.rollbacks, maxRollback: x.maxRollback, stalledTicks: x.stalledTicks, desyncs: x.desyncs, rtt: x.rtt, frameAdvantage: Number(x.frameAdvantage.toFixed(2)), confirmedTick: x.confirmedTick, phase: x.phase })}`));
+        s.forEach((x, i) => console.log(`  ${i ? "second" : "first "}: ${JSON.stringify({ ticks: x.ticks, rollbacks: x.rollbacks, maxRollback: x.maxRollback, stalledTicks: x.stalledTicks, desyncs: x.desyncs, rtt: x.rtt, rttSamples: x.rttSamples, frameAdvantage: Number(x.frameAdvantage.toFixed(2)), confirmedTick: x.confirmedTick, phase: x.phase })}`));
         check(s.every((x) => x.phase === "Battle"), `both peers reached a battle (${s.map((x) => x.phase)})`);
         const hashes = compareHashes(await Promise.all(pages.map((page) => net(page, () => window.rooftopRampage.net.confirmedHashes()))));
         check(hashes.common >= 300 && hashes.mismatched.length === 0, `confirmed hashes match on ${hashes.common - hashes.mismatched.length} of ${hashes.common} common ticks`);
         check(s.every((x) => x.desyncs === 0), "no desync reported");
-        check(s.every((x) => x.rtt > 0), `round trip measured (${s.map((x) => x.rtt)} ms)`);
+        /* Round trips are whole milliseconds, so over loopback a measured one can read 0 ms; the sample count shows it was taken. */
+        check(s.every((x) => x.rttSamples > 0), `round trip measured (${s.map((x) => x.rttSamples)} samples, ${s.map((x) => x.rtt)} ms)`);
         await Promise.all(pages.map(closePage));
     },
 

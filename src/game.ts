@@ -13,7 +13,7 @@ import { Color3, Color4 } from "@babylonjs/core/Maths/math.color";
 import { Scene } from "@babylonjs/core/scene";
 import "@babylonjs/loaders/glTF"
 //import "@babylonjs/inspector" // uncomment to enable inspector.
-import { Player, HitEvent, PlayerInput, InputButton } from "./player";
+import { Player, HitEvent, PlayerInput, InputButton, resolveProjectileClashes } from "./player";
 import { SimWriter, SimReader, hashBytes } from "./simState";
 import { CpuPlayer } from "./cpuPlayer";
 import { GameUI } from "./ui";
@@ -25,6 +25,7 @@ import { CharacterSelectMenu } from "./characterSelect";
 import { LevelSelectMenu } from "./levelSelect";
 import { Character } from "./session";
 import { Gunman } from "./gunman";
+import { BladeDancer } from "./bladeDancer";
 import { CubeTexture } from "@babylonjs/core/Materials/Textures/cubeTexture";
 import { createAudioEngine, loadSound } from "./audio";
 import { setupPlayMode } from "./playMode";
@@ -433,11 +434,63 @@ export class Game {
 
     /* A player at INDEX driven by the devices of GROUP. Babylon drops a touch device when its finger lifts, so a device it
        no longer lists keeps the source stored at connection; touch input is read from the touch gamepad, not the source. */
-    private makePlayer(index: number, group: DeviceSource<any>[] | undefined, enabled: boolean, palette: number = index): Player {
+    private makePlayer(index: number, group: DeviceSource<any>[] | undefined, enabled: boolean, palette: number = index,
+            character: Character = Character.Gunman): Player {
         const sources = (group ?? []).map((device) => this.deviceSourceManager.getDeviceSource(device.deviceType, device.deviceSlot) ?? device);
-        const player = new Gunman(this, this.gameScene, index, sources[0] ?? null, enabled, sources[0]?.deviceType == DeviceType.Touch, palette);
+        return this.makeFighter(index, sources, enabled, palette, character);
+    }
+
+    /* A fighter of CHARACTER's kit at INDEX driven by SOURCES. Characters without a kit play the gunman. */
+    private makeFighter(index: number, sources: DeviceSource<any>[], enabled: boolean, palette: number, character: Character): Player {
+        const touch = sources[0]?.deviceType == DeviceType.Touch;
+        const player = character === Character.BladeDancer
+            ? new BladeDancer(this, this.gameScene, index, sources[0] ?? null, enabled, touch, palette)
+            : new Gunman(this, this.gameScene, index, sources[0] ?? null, enabled, touch, palette);
         player.deviceSources = sources;
         return player;
+    }
+
+    /* The kit a session slot plays: CPU players are gunmen. */
+    private kitOf(index: number): Character {
+        const slot = this.session.players[index];
+        return slot.isCpu ? Character.Gunman : slot.character;
+    }
+
+    private static kitOfPlayer(player: Player): Character {
+        return player instanceof BladeDancer ? Character.BladeDancer : Character.Gunman;
+    }
+
+    /* Replaces each session player whose kit differs from its slot's character with a fresh fighter of that kit, on the
+       same devices, and records its fresh state for startGame. Players are built before character select, so the tick
+       that settles character select rebuilds them, and so does every restored snapshot, keeping each player's kit a
+       function of the session state the snapshot holds. */
+    private matchPlayerKits(): void {
+        this.players.forEach((player, i) => {
+            const kit = this.kitOf(i);
+            if (Game.kitOfPlayer(player) === kit) {
+                return;
+            }
+            const sources = player.deviceSources;
+            const visible = player.getViewState().visible;
+            player.dispose();
+            const fresh = this.makeFighter(i, sources, true, this.session.players[i].palette, kit);
+            fresh.setVisible(visible);
+            this.players[i] = fresh;
+            this.wirePlayer(fresh);
+            const w = new SimWriter();
+            fresh.writeState(w);
+            this._freshPlayerStates[i] = w.bytes();
+        });
+    }
+
+    /* Connects PLAYER's health, stocks and ammo to the HUD. */
+    private wirePlayer(player: Player): void {
+        const index = player.getIndex();
+        player.onStockLost.add((stocks) => this.gameUI.setPlayerStocks(index, stocks));
+        player.onHealthChanged.add(() => this.gameUI.setPlayerHealthPercent(index, player.getHealth() / player.getMaxHealth()));
+        player.onAmmoChanged.add((ammo) => this.gameUI.setPlayerAmmo(index, ammo));
+        this.gameUI.setPlayerGun(index, player.getMaxAmmo() > 0);
+        this.gameUI.setPlayerAmmo(index, player.getAmmo());
     }
 
     /* Replaces the waiting players outside a session with one per device group. */
@@ -650,13 +703,7 @@ export class Game {
             player.writeState(w);
             return w.bytes();
         });
-        this.players.forEach((player) => {
-            const index = player.getIndex();
-            player.onStockLost.add((stocks) => this.gameUI.setPlayerStocks(index, stocks));
-            player.onHealthChanged.add(() => this.gameUI.setPlayerHealthPercent(index, player.getHealth() / player.getMaxHealth()));
-            player.onAmmoChanged.add((ammo) => this.gameUI.setPlayerAmmo(index, ammo));
-            this.gameUI.setPlayerAmmo(index, player.getAmmo());
-        });
+        this.players.forEach((player) => this.wirePlayer(player));
         /* Select counts as held at the start, so the press that chose the session does not select a character; this
            keeps the session's start independent of the local devices. */
         this._previousMenuInputs = this.players.map(() => ({ x: 0, y: 0, confirm: true, pause: true, back: true }));
@@ -691,6 +738,7 @@ export class Game {
 
     /* Puts every player back to its state at the session's start, on its spawn point. */
     private startGame(): void {
+        this.matchPlayerKits();
         this.players.forEach((player, i) => {
             player.readState(new SimReader(this._freshPlayerStates[i]));
             player.reset();
@@ -723,6 +771,7 @@ export class Game {
             this.battleTick(frame);
         } else if (this.phase === SessionPhase.PostGame){
             this.players.forEach((player, i) => player.step(frame[i]));
+            resolveProjectileClashes(this.players);
             this.menuTick(frame);
         } else if (this.menu){
             this.menuTick(frame);
@@ -944,6 +993,7 @@ export class Game {
         }
         this._resolveHitEvents();
         this.players.forEach((player, i) => player.step(frame[i]));
+        resolveProjectileClashes(this.players);
         if (this._gameEndTimer > 0){
             this._gameEndTimer -= Player.TICK;
             if (this._gameEndTimer <= 0){
@@ -1004,6 +1054,7 @@ export class Game {
                     session.players[index].character = choice.selected as Character;
                     session.players[index].palette = menu.palettes[index];
                 });
+                this.matchPlayerKits();
                 this.enterPhase(SessionPhase.LevelSelect);
             }
         } else if (menu instanceof PauseMenu){
@@ -1175,6 +1226,7 @@ export class Game {
         session.levelPicker = r.num();
         session.gamesPlayed = r.num();
         session.players.forEach((p) => { p.character = r.num(); p.palette = r.num(); p.score = r.num(); });
+        this.matchPlayerKits();
         this._previousMenuInputs = this.players.map(() => ({ x: r.num(), y: r.num(), confirm: r.bool(), pause: r.bool(), back: r.bool() }));
         /* The menu is rebuilt for the phase from the restored session, then its choices are restored. */
         this.phase = phase;
@@ -1313,6 +1365,23 @@ const canvas = document.getElementById("renderCanvas") as HTMLCanvasElement;
     });
 });
 
+/* The sound and CRT switches persist in sessionStorage, so a reload keeps them and a new tab starts from the defaults.
+   Storage can be unavailable (privacy modes), in which case the switches simply reset on reload. */
+const readPageSetting = (key: string): string | null => {
+    try {
+        return window.sessionStorage.getItem("rooftopRampage." + key);
+    } catch {
+        return null;
+    }
+};
+const writePageSetting = (key: string, enabled: boolean): void => {
+    try {
+        window.sessionStorage.setItem("rooftopRampage." + key, enabled ? "1" : "0");
+    } catch {
+        /* The setting lasts until the page closes. */
+    }
+};
+
 /* The renderer is chosen asynchronously, so the game and its page hooks start once the engine exists. */
 Game.resizeCanvas(canvas);
 createRenderEngine(canvas).then((engine) => {
@@ -1375,7 +1444,7 @@ createRenderEngine(canvas).then((engine) => {
             let started = false;
             let last: NetplaySession | null = null;
             let onlineStatus: { status: string, error: string | null, role: string | null } = { status: "idle", error: null, role: null };
-            /* The simulation tick at which this peer alone moves player 1 (see perturb), or -1. */
+            /* The simulation tick at which this peer alone takes 1 health from player 1 (see perturb), or -1. */
             let perturbAt = -1;
             type TestOptions = { inputSeed: number, silenceTimeoutMs?: number, knockoutFromTick?: number, exitOnPostGame?: boolean };
             const scripted = (inputSeed: number) => {
@@ -1418,8 +1487,8 @@ createRenderEngine(canvas).then((engine) => {
                 const beforeStep = () => {
                     if (knockoutFrom !== undefined && game.phase === SessionPhase.Battle && game.simTick >= knockoutFrom) game.players[1]?.knockOut();
                     if (game.simTick === perturbAt) {
-                        const p = game.players[0];
-                        p?.placeAt(p.getPosition().x + 0.5);
+                        /* Health, which unlike position stays different until a stock is lost: walls and hits do not undo it. */
+                        game.players[0]?.loseHealth(1);
                     }
                 };
                 return { inputSource, beforeStep };
@@ -1505,13 +1574,18 @@ createRenderEngine(canvas).then((engine) => {
         canvas.dispatchEvent(new CustomEvent("crtshaderchange", { detail: { enabled: enabled } }));
     };
     game.gameUI.onCRTShaderEffectChangedObservable.add(dispatchCRTShaderChange);
+    const storedCRT = readPageSetting("crt");
+    if (storedCRT !== null) {
+        game.gameUI.setCRTShaderEffectEnabled(storedCRT === "1");
+    }
+    game.gameUI.onCRTShaderEffectChangedObservable.add((enabled) => writePageSetting("crt", enabled));
     /* The constructor sets the initial CRT state before this subscription exists, so announce it once here. */
     dispatchCRTShaderChange(game.gameUI.crtShaderEffectEnabled);
 
     /* Sound: browsers keep the AudioContext suspended until a click, tap or key press on the page.
        Any such interaction starts audio unless the player muted it, and index.html listens for "soundchange" events on the canvas. */
     let audio: { engine: AudioEngineV2, audioContext: AudioContext } | null = null;
-    let soundMuted = false;
+    let soundMuted = readPageSetting("sound") === "0";
     const isSoundEnabled = (): boolean => !!audio && !soundMuted && audio.engine.state === "running";
     const dispatchSoundChange = () => {
         canvas.dispatchEvent(new CustomEvent("soundchange", { detail: { enabled: isSoundEnabled() } }));
@@ -1526,6 +1600,7 @@ createRenderEngine(canvas).then((engine) => {
             return;
         }
         soundMuted = !enabled;
+        writePageSetting("sound", enabled);
         audio.engine.volume = enabled ? 1 : 0;
         if (enabled) {
             resumeAudio();
@@ -1534,6 +1609,7 @@ createRenderEngine(canvas).then((engine) => {
     };
     game.audioReady.then((ready) => {
         audio = ready;
+        audio.engine.volume = soundMuted ? 0 : 1;
         audio.audioContext.addEventListener("statechange", dispatchSoundChange);
         const resumeOnInteraction = () => {
             if (!soundMuted) {

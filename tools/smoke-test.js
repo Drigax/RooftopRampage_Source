@@ -2,7 +2,8 @@
 /*
  * Smoke test for a test build (the production bundle with its debug hooks, npm run build:test): serves BUILD_DIR, loads the game in headless Chromium and plays
  * the title -> menu -> one-player match flow (with the CPU's palette giving way to player 1's) with keyboard and mouse input and toggles the CRT effect, once on
- * WebGPU (SwiftShader) and once with ?renderer=webgl; on WebGPU it then pauses (Escape and P), resumes, leaves for
+ * WebGPU (SwiftShader) and once with ?renderer=webgl; with WebGL it then mutes sound, reloads, and checks that the CRT
+ * and SOUND switches kept their state through the reload and a key press; on WebGPU it then pauses (Escape and P), resumes, leaves for
  * character select and exits to the main menu from the pause menu, confirming with Enter, and starts One Player with
  * Enter. Then checks, on WebGPU, that a mouse click and an emulated
  * gamepad (connected after load, and present from page load) each leave the title screen, that the pad alone moves
@@ -259,6 +260,21 @@ function emulateGamepad(presentAtLoad) {
             m = await getMenu();
             pauseStep("Enter on One Player starts a session", m?.screen === "characterSelect", m);
         }
+        if (renderer === "webgl") {
+            /* Persistence: with the CRT switch on and sound muted, a reload keeps both, even after a key press. */
+            const switches = () => page.evaluate(() => ({ crt: document.querySelector("#crtSwitch").getAttribute("aria-checked"),
+                sound: document.querySelector("#soundSwitch").getAttribute("aria-checked") }));
+            await page.click("#soundSwitch");
+            const before = await switches();
+            await page.reload({ waitUntil: "load" });
+            await page.waitForTimeout(LOAD_WAIT_MS);
+            await page.keyboard.press("Enter");
+            await page.waitForTimeout(500);
+            const after = await switches();
+            const kept = before.crt === "true" && before.sound === "false" && after.crt === "true" && after.sound === "false";
+            console.log(`${scenario}, switches kept across a reload: ${kept ? "ok" : "FAILED"} ${JSON.stringify({ before, after })}`);
+            if (!kept) fail(`switches kept across a reload: ${JSON.stringify({ before, after })}`);
+        }
         await page.close();
     }
 
@@ -424,16 +440,18 @@ function emulateGamepad(presentAtLoad) {
         expect("character select beats rematch", m?.screen === "characterSelect" && m.choices.every((c) => c.hovered === 0)
             && m.palettes[0] === 0 && m.palettes[1] === 1, m);
 
-        /* Player 1 (pad) chooses the gunman in palette 0. Player 2 (keyboard) cannot pick the locked swordswoman, asks
-           for palette 0 on her one-palette tile, and moving back onto the gunman shows the free palette 1 while keeping
+        /* Player 1 (pad) chooses the gunman in palette 0. Player 2 (keyboard) cannot pick the locked bowyer, asks for
+           palette 0 on that one-palette tile, and moving back onto the gunman shows the free palette 1 while keeping
            the preference; cycling skips the taken palette, and player 2 chooses palette 1. */
         await padPress(0);
+        await holdKey("KeyD");
         await holdKey("KeyD");
         await holdKey("KeyJ");
         m = await getMenu();
         await shot(name("7-character-select"));
-        expect("locked character cannot be selected", m?.choices[0].selected === 0 && m.choices[1].hovered === 1 && m.choices[1].selected === null, m);
+        expect("locked character cannot be selected", m?.choices[0].selected === 0 && m.choices[1].hovered === 2 && m.choices[1].selected === null, m);
         await holdKey("KeyW");
+        await holdKey("KeyA");
         await holdKey("KeyA");
         m = await getMenu();
         expect("a palette another player chose shows the free one", m?.choices[1].hovered === 0 && m.palettes[1] === 1 && m.preferred[1] === 0, m);

@@ -11,7 +11,7 @@
  *                    hold match; no desync; under latency, rollbacks happen and none goes deeper than MAX_ROLLBACK;
  *                    frame advantage within 3 ticks, the peers' ticks within 15, under 2% of ticks stalled.
  *   resync           Reliable messages held 250 ms extra, so each state sync arrives after host inputs sent later.
- *                    Player 1 is moved on the host only, three times: every perturbation is resynced once, the
+ *                    Player 1 loses 1 health on the host only, three times: every perturbation is resynced once, the
  *                    guest's confirmed tick keeps advancing, and the hashes match after each resync.
  *   resync-unfixed   The same with the adapter's resync handling off (sent inputs not kept, no resend). Reported, not
  *                    checked: it shows whether the resync scenario reaches the failure the handling prevents.

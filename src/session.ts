@@ -3,7 +3,7 @@
 
 export enum Character {
     Gunman = 0,
-    Swordswoman = 1,
+    BladeDancer = 1,
     Bowyer = 2
 }
 
@@ -11,15 +11,17 @@ export enum Level {
     Rooftop = 0
 }
 
-/* The roster in character select order. Characters that are not playable show as locked tiles. */
-export const CHARACTERS: { name: string, playable: boolean }[] = [
+/* The roster in character select order. Characters that are not playable show as locked tiles; testing characters
+   are playable greybox kits, labelled TESTING on their tiles. */
+export const CHARACTERS: { name: string, playable: boolean, testing?: boolean }[] = [
     { name: "GUNMAN", playable: true },
-    { name: "SWORDSWOMAN", playable: false },
+    { name: "BLADE DANCER", playable: true, testing: true },
     { name: "BOWYER", playable: false }
 ];
 
-/* Palettes per character, indexed by Character. The gunman's palettes are the Fighter1 and Fighter2 sprite sheets. */
-export const CHARACTER_PALETTE_COUNT: number[] = [2, 1, 1];
+/* Palettes per character, indexed by Character. The gunman's palettes are the Fighter1 and Fighter2 sprite sheets;
+   the blade dancer's are her mannequin's colors. */
+export const CHARACTER_PALETTE_COUNT: number[] = [2, 2, 1];
 
 /* Levels in level select order. */
 export const LEVELS: { name: string }[] = [{ name: "ROOFTOP" }];

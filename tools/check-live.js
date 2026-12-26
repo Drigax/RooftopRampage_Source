@@ -47,8 +47,8 @@ const EXPECTED_MOVES = ["RUN", "JUMP", "DASH", "WALL RUN",
         const moves = await page.locator(".card h4").allInnerTexts();
         check(JSON.stringify(moves) === JSON.stringify(EXPECTED_MOVES), `move cards match${moves.length ? "" : " (none found)"}`);
         const fighters = await page.locator('[aria-label="Fighter"] button').evaluateAll((bs) => bs.map((b) => [b.innerText, b.disabled]));
-        check(JSON.stringify(fighters) === JSON.stringify([["GUNMAN", false], ["SWORDSWOMAN", true], ["BOWYER", true]]),
-            "gunman selectable, swordswoman and bowyer greyed out");
+        check(JSON.stringify(fighters) === JSON.stringify([["GUNMAN", false], ["BLADE DANCER", true], ["BOWYER", true]]),
+            "gunman selectable, blade dancer and bowyer greyed out");
         await page.locator("main").scrollIntoViewIfNeeded();
         await page.waitForTimeout(1000);
         fs.writeFileSync(path.join(shotDir, "live-howto.png"), await page.locator("main").screenshot());

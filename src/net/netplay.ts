@@ -61,7 +61,10 @@ export interface NetplayStats {
     resends: number;
     /* Smoothed ticks this peer runs ahead of the other; positive means ahead. */
     frameAdvantage: number;
+    /* Smoothed round trip to the other peer in ms, from the library's whole-millisecond samples: 0 is possible over loopback. */
     rtt: number;
+    /* Round-trip samples the library holds for the other peer; nonzero once a round trip has been measured. */
+    rttSamples: number;
     currentTick: number;
     confirmedTick: number;
 }
@@ -148,7 +151,7 @@ export class NetplaySession {
     private _keepSentInputs: boolean;
     private _sentInputs = new Map<number, Uint8Array>();
     private _internals: { engine: { pruneBufferTicks: number, setLocalInput(tick: number, input: Uint8Array): void, getLocalInput(tick: number): Uint8Array | undefined },
-                          broadcastInput(tick: number, input: Uint8Array): void };
+                          broadcastInput(tick: number, input: Uint8Array): void, peerRttData: Map<string, { samples: number[] }> };
     private _accumulator = 0;
     private _ticksSinceSkip = 0;
     private _maxSpeculation: number;
@@ -181,12 +184,13 @@ export class NetplaySession {
         const config: Partial<SessionConfig> = { maxPlayers: 2, snapshotHistorySize: NetplaySession.HASH_WINDOW_TICKS * 2, ...options.config };
         this._maxSpeculation = config.maxSpeculationTicks ?? 60;
         this.stats = { ticks: 0, rollbacks: 0, rolledBackTicks: 0, maxRollback: 0, skippedTicks: 0, stalledTicks: 0, desyncs: 0,
-            desyncTicks: [], resyncs: 0, resyncTicks: [], resends: 0, frameAdvantage: 0, rtt: 0, currentTick: 0, confirmedTick: -1 };
+            desyncTicks: [], resyncs: 0, resyncTicks: [], resends: 0, frameAdvantage: 0, rtt: 0, rttSamples: 0, currentTick: 0, confirmedTick: -1 };
         this.session = createSession({ game: this._wrapGame(), transport: this._channels, localPlayerId: this._localId, config });
         const internals = this.session as unknown as NetplaySession["_internals"];
         if (typeof internals.engine?.setLocalInput !== "function" || typeof internals.engine?.getLocalInput !== "function"
-            || typeof internals.broadcastInput !== "function" || typeof internals.engine?.pruneBufferTicks !== "number") {
-            throw new Error("rollback-netcode no longer has Session.engine (setLocalInput, getLocalInput, pruneBufferTicks) and Session.broadcastInput, which the adapter needs");
+            || typeof internals.broadcastInput !== "function" || typeof internals.engine?.pruneBufferTicks !== "number"
+            || !(internals.peerRttData instanceof Map)) {
+            throw new Error("rollback-netcode no longer has Session.engine (setLocalInput, getLocalInput, pruneBufferTicks), Session.broadcastInput and Session.peerRttData, which the adapter needs");
         }
         internals.engine.pruneBufferTicks = NetplaySession.HASH_WINDOW_TICKS;
         this._internals = internals;
@@ -412,6 +416,7 @@ export class NetplaySession {
     private _updateAdvantage(): void {
         const rtt = this.session.getRtt(this._remoteId as string);
         this.stats.rtt = rtt;
+        this.stats.rttSamples = this._internals.peerRttData.get(this._remoteId as string)?.samples.length ?? 0;
         if (this.session.confirmedTick < 0) {
             return;
         }

@@ -19,6 +19,8 @@
  *   - the getup attack near a wall: an opponent stopped by the wall 3.5 units from the attacker (at least 75% of the
  *     4-unit separation) stays against that wall; one stopped 1 unit away moves 4 units to the attacker's other side;
  *   - knockback: no move leaves player 2 standing on the floor with knockback still pushing it down;
+ *   - the standing shot cancels into the crouched shot: down + heavy held once its bullet is out, or tapped for one
+ *     tick before it is out, fires the second bullet sooner than the standing shot could end.
  *   - ammo and reload: six shots empty the gun; the next heavy press reloads in place; a dash cancels the reload and
  *     keeps its progress, which holds while cancelled; another heavy press resumes it, and it refills six bullets.
  *   - the HUD reload panel: over 12 frames of a reload, its hopping letters reach above the panel in some frame and
@@ -30,8 +32,19 @@
  *     away, or a fresh jump press flips off, invulnerable; letting go of the stick drops into the fall, hittable; light
  *     in the flip-off's first ticks is ignored, and from its 6th tick ends it in the jump kick.
  *   - the invulnerability flash: during a lean-back dodge and a dash the sprite alternates brightened and plain frames.
+ *   - the blade dancer (player 1 picks her in character select, against a gunman): her kit and mannequin are built; jab,
+ *     jab, front kick deal 1700; the blade weave pressed on time is a true combo (neutral path 3100, down path 2800) and
+ *     a late continuation lets player 2 act in between; the counter takes a jab for nothing and ripostes for 1200, and
+ *     ends a bullet with a riposte that misses a shooter 3 units away; the wall plant holds still for 90 ticks and starts
+ *     with her facing away from the wall too, light starts the plant slash, jump leaps about 1.2 away and 1 up in 12
+ *     ticks, a down-aimed plant slash lasts until she lands, away + dash dashes off it while a neutral dash does nothing, away drops her at once and down held drops her after 30 ticks; after an upward slash no
+ *     heavy attack starts until she lands, a wall plant included, while the air kick still does, and one from the ground
+ *     uses up the airtime's; down + dash in the air lands at once with 4 ticks of endlag; the aura
+ *     slash fires one crescent from its 16th tick, which destroys a bullet and flies on; the spinning lunge lowers her
+ *     hurtbox to 0.6 and, up close, lands its second hit on player 2 still reeling from the first; a snapshot restored mid-weave replays to the same hash.
  * It also saves SHOT_DIR/armor.png, a frame of that launcher, SHOT_DIR/bullet.png, a frame with a bullet 6 ticks into its flight, and SHOT_DIR/reload.png, a frame
- * with the reload meter about half full, and SHOT_DIR/lean.png, a frame of the lean-back dodge.
+ * with the reload meter about half full, SHOT_DIR/lean.png, a frame of the lean-back dodge, and
+ * SHOT_DIR/blade-dancer.png, a frame of the blade dancer's wide arc with its hit ray drawn.
  *
  * Usage: node tools/moveset-check.js [BUILD_DIR=dist-test] [SHOT_DIR=smoke-shots]
  *   npm run build:test && npm run moveset
@@ -45,6 +58,176 @@ const { serve } = require("./static-server");
 
 const buildDir = path.resolve(process.argv[2] || "dist-test");
 const shotDir = path.resolve(process.argv[3] || "smoke-shots");
+
+/* Runs in the page: the blade dancer's greybox kit on player 1 against a gunman player 2. Each case starts a fresh
+   game with player 1 choosing the blade dancer in character select, places the players, and steps a script. */
+function bladeDancerInPage() {
+    const rr = window.rooftopRampage;
+    const debug = rr.debug;
+    const CONFIRM = 64, JUMP = 1, DASH = 2, LIGHT = 4, MEDIUM = 8, HEAVY = 16;
+    const idle = { x: 0, y: 0, buttons: 0 };
+    const out = {};
+    debug.setSimPaused(true);
+    const views = () => debug.getPlayerViews();
+    const health = () => rr.getMatchState().players.map((p) => p.health);
+    const startBattle = (p1x = -3, p2x = -2.5) => {
+        debug.beginSession(2, 7);
+        for (let i = 0; i < 400 && debug.getPhase() !== "Battle"; i++) {
+            const p1 = debug.getPhase() === "CharacterSelect" && i < 2 ? { x: 127, y: 0, buttons: 0 } : { x: 0, y: 0, buttons: i % 10 === 5 ? CONFIRM : 0 };
+            debug.stepSim([p1, { x: 0, y: 0, buttons: i % 10 === 5 ? CONFIRM : 0 }]);
+        }
+        for (let i = 0; i < 240; i++) debug.stepSim([idle, idle]);
+        debug.placePlayer(0, p1x);
+        debug.placePlayer(1, p2x);
+        for (let i = 0; i < 40; i++) debug.stepSim([idle, idle]);
+        /* Player 2 turns to face player 1. */
+        for (let i = 0; i < 2; i++) debug.stepSim([idle, { x: p2x > p1x ? -127 : 127, y: 0, buttons: 0 }]);
+        for (let i = 0; i < 20; i++) debug.stepSim([idle, idle]);
+    };
+    /* Steps TICKS ticks with P1(t) and P2(t) as inputs and logs both players' views, health and phase each tick. */
+    const run = (ticks, p1, p2 = () => idle) => {
+        const log = [];
+        for (let t = 0; t < ticks; t++) {
+            debug.stepSim([p1(t) || idle, p2(t) || idle]);
+            const [a, b] = views();
+            log.push({ t, a, b, h: health() });
+        }
+        return log;
+    };
+    const tap = (button, y = 0) => ({ x: 0, y, buttons: button });
+    startBattle();
+    out.kit = { p1: views()[0].kit, p2: views()[1].kit || "gunman" };
+    /* The light string: three presses buffer jab, jab, front kick. */
+    {
+        startBattle();
+        const h0 = health();
+        const log = run(60, (t) => (t === 0 || t === 6 || t === 18) ? tap(LIGHT) : idle);
+        out.lightString = { p2Damage: h0[1] - log[log.length - 1].h[1] };
+    }
+    /* The blade weave, pressed on time (each press during the previous step's active ticks) or late. */
+    const weave = (presses) => {
+        startBattle();
+        const h0 = health();
+        const log = run(70, (t) => { const press = presses.find((p) => p.t === t); return press ? tap(MEDIUM, press.y) : idle; });
+        const hits = [];
+        let prev = h0[1];
+        log.forEach((e) => { if (e.h[1] < prev) hits.push(e.t); prev = e.h[1]; });
+        const between = hits.length ? log.filter((e) => e.t > hits[0] && e.t < hits[hits.length - 1]) : [];
+        return { p2Damage: h0[1] - log[log.length - 1].h[1], hits, freeBetween: between.some((e) => !e.b.inHitstun),
+            moves: [...new Set(log.map((e) => e.a.move).filter((m) => m))] };
+    };
+    out.weave = {
+        neutral: weave([{ t: 0, y: 0 }, { t: 7, y: 0 }, { t: 17, y: 0 }]),
+        downDown: weave([{ t: 0, y: 0 }, { t: 7, y: -127 }, { t: 17, y: -127 }]),
+        late: weave([{ t: 0, y: 0 }, { t: 22, y: 0 }])
+    };
+    /* The counter against player 2's jab, and against player 2's shot from 3 units away. */
+    {
+        startBattle();
+        const h0 = health();
+        const log = run(60, (t) => t === 0 ? tap(HEAVY) : idle, (t) => t === 2 ? tap(LIGHT) : idle);
+        out.counterJab = { p1Damage: h0[0] - log[log.length - 1].h[0], p2Damage: h0[1] - log[log.length - 1].h[1],
+            riposte: log.some((e) => e.a.move === "riposte") };
+    }
+    {
+        startBattle(-3, 0);
+        const h0 = health();
+        const log = run(90, (t) => t === 20 ? tap(HEAVY) : idle, (t) => t === 0 ? tap(HEAVY) : idle);
+        out.counterShot = { p1Damage: h0[0] - log[log.length - 1].h[0], p2Damage: h0[1] - log[log.length - 1].h[1],
+            riposte: log.some((e) => e.a.move === "riposte"), bulletsLeft: log[log.length - 1].b.projectiles.length };
+    }
+    /* The wall plant: jump at the left wall holding toward it, hold still, then time out; and a plant slash. */
+    const plant = (script, approach = (t) => ({ x: -127, y: 0, buttons: t < 12 ? JUMP : 0 })) => {
+        startBattle(-100, 3);
+        for (let i = 0; i < 3; i++) debug.stepSim([{ x: -127, y: 0, buttons: 0 }, idle]);
+        let planted = -1;
+        const log = [];
+        for (let t = 0; t < 160; t++) {
+            const input = planted < 0 ? approach(t) : (script(t - planted) || idle);
+            debug.stepSim([input, idle]);
+            const v = views()[0];
+            if (planted < 0 && v.move === "plant") planted = t;
+            log.push({ move: v.move, x: v.simX, y: v.simY });
+        }
+        const plantLog = planted >= 0 ? log.slice(planted) : [];
+        const plantTicks = plantLog.findIndex((e) => e.move !== "plant");
+        const ys = plantLog.slice(0, Math.max(0, plantTicks)).map((e) => e.y);
+        const moves = log.filter((e, i) => i === 0 || log[i - 1].move !== e.move).map((e) => e.move);
+        const slashTicks = log.filter((e) => e.move === "plantSlash").length;
+        const slashEnd = log.findIndex((e, i) => i > 0 && log[i - 1].move === "plantSlash" && e.move !== "plantSlash");
+        const floorY = Math.min(...log.map((e) => e.y));
+        return { planted, plantTicks, moves, slashTicks, endAboveFloor: slashEnd >= 0 ? log[slashEnd].y - floorY : null,
+            plantHeight: planted >= 0 ? log[planted].y - floorY : null, drift: ys.length ? Math.max(...ys) - Math.min(...ys) : -1,
+            after: plantTicks >= 0 ? plantLog[plantTicks].move : null,
+            awayFromWall: plantTicks >= 0 && plantLog.length > plantTicks + 12 ? plantLog[plantTicks + 12].x - plantLog[plantTicks].x : null,
+            rise: plantTicks >= 0 && plantLog.length > plantTicks + 12 ? plantLog[plantTicks + 12].y - plantLog[plantTicks].y : null };
+    };
+    out.plant = {
+        hold: plant(() => idle),
+        slash: plant((i) => i === 10 ? tap(LIGHT, 127) : idle),
+        away: plant((i) => i >= 10 ? { x: 127, y: 0, buttons: 0 } : idle),
+        jump: plant((i) => i === 10 ? tap(JUMP) : idle),
+        down: plant(() => ({ x: 0, y: -127, buttons: 0 })),
+        dash: plant((i) => i === 10 ? { x: 127, y: 0, buttons: DASH } : idle),
+        neutralDash: plant((i) => i === 10 ? tap(DASH) : idle),
+        /* Planted after a jump and an upward slash, higher than a down-aimed slash travels in its 12 active ticks. */
+        downSlash: plant((i) => i === 2 ? tap(LIGHT, -127) : idle,
+            (t) => t < 6 ? tap(JUMP) : t === 6 ? tap(HEAVY, 127) : t < 30 ? idle : { x: -127, y: 0, buttons: 0 }),
+        /* A short walk off the wall, a jump, then the stick toward the wall: she reaches it facing away. */
+        backward: plant(() => idle, (t) => t < 6 ? { x: 127, y: 0, buttons: 0 } : t < 18 ? tap(JUMP) : { x: -127, y: 0, buttons: 0 })
+    };
+    /* A walk off the wall, a turn back to face it, an upward slash from the ground, a plant on the way down, then BUTTON
+       with stick Y after dropping off the plant. */
+    const afterUpSlash = (button, y) => plant((i) => i >= 10 ? { x: 127, y: i === 14 ? y : 0, buttons: i === 14 ? button : 0 } : idle,
+        (t) => t < 20 ? { x: 127, y: 0, buttons: 0 } : t < 22 ? { x: -127, y: 0, buttons: 0 } : t === 22 ? tap(HEAVY, 127) : { x: -127, y: 0, buttons: 0 }).moves;
+    out.afterUpSlash = { upHeavy: afterUpSlash(HEAVY, 127), downHeavy: afterUpSlash(HEAVY, -127), light: afterUpSlash(LIGHT, 0) };
+    /* The upward slash from the ground, then up + heavy again in the air once it ends. */
+    {
+        startBattle(-3, 3);
+        const log = run(60, (t) => (t === 0 || t === 30) ? tap(HEAVY, 127) : idle);
+        out.upSlashGround = { starts: log.filter((e, i) => e.a.move === "upwardSlash" && (i === 0 || log[i - 1].a.move !== "upwardSlash")).length,
+            airborneAt30: !log[30].a.grounded };
+    }
+    /* The descend: jump, then down + dash at the top of the jump. */
+    {
+        startBattle(-3, 3);
+        const log = run(40, (t) => t < 10 ? tap(JUMP) : t === 12 ? { x: 0, y: -127, buttons: DASH } : idle);
+        const at = log.findIndex((e) => e.a.move === "descend");
+        out.descend = { at, yBefore: at > 0 ? log[at - 1].a.simY : null, yAt: at >= 0 ? log[at].a.simY : null, grounded: at >= 0 && log[at + 1].a.grounded, floorY: at >= 0 ? log[at + 6].a.simY : null,
+            endlag: log.filter((e) => e.a.move === "descend").length };
+    }
+    /* The aura slash: one crescent at a time; it destroys a bullet it meets and flies on. */
+    {
+        startBattle(-4, 3);
+        const log = run(90, (t) => (t === 0 || t === 30) ? tap(HEAVY, -127) : idle, (t) => t === 0 ? tap(HEAVY) : idle);
+        const firstAura = log.findIndex((e) => e.a.projectiles.length > 0);
+        out.aura = { firstAura, maxAuras: Math.max(...log.map((e) => e.a.projectiles.length)),
+            p1Damage: log[0].h[0] - log[log.length - 1].h[0], p2Damage: log[0].h[1] - log[log.length - 1].h[1],
+            bulletGoneWithAuraFlying: log.some((e, i) => i > 0 && log[i - 1].b.projectiles.length > 0 && e.b.projectiles.length === 0 && e.a.projectiles.length > 0) };
+    }
+    /* The spinning lunge's low hurtbox, and a snapshot taken mid-weave that replays to the same hash. */
+    {
+        startBattle(-3, 2);
+        const log = run(20, (t) => t === 0 ? tap(MEDIUM, -127) : idle);
+        out.lungeHurtbox = Math.min(...log.filter((e) => e.a.move === "lunge").map((e) => e.a.hurtbox));
+        /* Up close both halves land, the second on player 2 still reeling from the first. */
+        startBattle(-3, -2.4);
+        const lungeLog = run(50, (t) => t === 0 ? tap(MEDIUM, -127) : idle);
+        out.lungeClose = { p2Damage: lungeLog[0].h[1] - lungeLog[lungeLog.length - 1].h[1], secondHitReeling: false };
+        lungeLog.forEach((e, i) => { if (i > 0 && e.h[1] < lungeLog[i - 1].h[1] && lungeLog[i - 1].b.inHitstun) out.lungeClose.secondHitReeling = true; });
+        startBattle();
+        run(8, (t) => t === 0 ? tap(MEDIUM) : idle);
+        const bytes = debug.saveSim();
+        const script = (t) => t === 0 ? tap(MEDIUM, 127) : t === 10 ? tap(MEDIUM, 127) : idle;
+        run(40, script);
+        const hash = debug.hashSim();
+        debug.loadSim(bytes);
+        run(40, script);
+        out.snapshot = { hash, again: debug.hashSim() };
+    }
+    debug.setSimPaused(false);
+    return out;
+}
 
 /* Runs in the page: plays each move and returns its cells and damage. */
 function movesInPage() {
@@ -180,6 +363,38 @@ function movesInPage() {
         }
         out.flight = flight;
         out.flightSnapshot = saved ? { t: saved.t, bytes: saved.bytes } : null;
+    }
+    /* The standing shot cancelled into the crouched shot: heavy held, then down added once the first bullet is out. */
+    {
+        startBattle();
+        debug.placePlayer(0, -3);
+        debug.placePlayer(1, 3);
+        for (let i = 0; i < 60; i++) debug.stepSim([idle, idle]);
+        const ammo = () => debug.getPlayerViews()[0].ammo;
+        const start = ammo();
+        let first = -1, second = -1;
+        for (let t = 0; t < 90 && second < 0; t++) {
+            debug.stepSim([{ x: 0, y: first >= 0 ? -127 : 0, buttons: HEAVY }, idle]);
+            if (first < 0 && ammo() === start - 1) first = t;
+            else if (first >= 0 && ammo() === start - 2) second = t;
+        }
+        out.shotCancel = { first, second, gap: second - first };
+        /* A one-tick tap of down + heavy during the shot's windup, before its bullet is out, queues the same cancel. */
+        startBattle();
+        debug.placePlayer(0, -3);
+        debug.placePlayer(1, 3);
+        for (let i = 0; i < 60; i++) debug.stepSim([idle, idle]);
+        const tapStart = ammo();
+        let tapped = -1, firstTap = -1, secondTap = -1;
+        for (let t = 0; t < 120 && secondTap < 0; t++) {
+            const cell = debug.getPlayerViews()[0].simFrame;
+            const tapNow = tapped < 0 && cell === 189;
+            if (tapNow) tapped = t;
+            debug.stepSim([t < 3 ? { x: 0, y: 0, buttons: HEAVY } : tapNow ? { x: 0, y: -127, buttons: HEAVY } : idle, idle]);
+            if (firstTap < 0 && ammo() === tapStart - 1) firstTap = t;
+            else if (firstTap >= 0 && ammo() === tapStart - 2) secondTap = t;
+        }
+        out.shotCancelTap = { tapped, first: firstTap, second: secondTap, gap: secondTap - firstTap };
     }
     /* Ammo and reload: player 2 stands 6 units away. */
     {
@@ -424,7 +639,15 @@ const groundedShot = (from, to) => [...range(251, 255), ...range(from, to), ...r
             return Object.assign(debug.getPlayerViews()[0], { phase: debug.getPhase() });
         });
         await page.waitForTimeout(300);
-        const armorTint = (await page.evaluate(() => window.rooftopRampage.debug.getPlayerViews()[0])).tint;
+        /* The tint pulses, so it is sampled on 16 frames (at least a quarter second, one pulse) and the deepest gold kept. */
+        const armorTint = await page.evaluate(() => new Promise((resolve) => {
+            const tints = [];
+            const sample = () => {
+                tints.push(window.rooftopRampage.debug.getPlayerViews()[0].tint);
+                if (tints.length < 16) requestAnimationFrame(sample); else resolve(tints.reduce((a, b) => (b[2] < a[2] ? b : a)));
+            };
+            requestAnimationFrame(sample);
+        }));
         fs.mkdirSync(shotDir, { recursive: true });
         await page.screenshot({ path: path.join(shotDir, "armor.png") });
         console.log(`armor screenshot: ${path.join(shotDir, "armor.png")}, cell ${armorView.simFrame}, armored ${armorView.armored}, tint ${armorTint.map((c) => c.toFixed(2)).join(",")}`);
@@ -468,6 +691,12 @@ const groundedShot = (from, to) => [...range(251, 255), ...range(from, to), ...r
         check(!dashState && dashTints.some((c) => c > 1.5) && dashTints.some((c) => c <= 1),
             `invulnerability flash: expected the dash to alternate brightened and plain frames, got ${JSON.stringify({ canBeHit: dashState, dashTints })}`);
         const rl = r.reload;
+        console.log(`shot cancel: ${JSON.stringify(r.shotCancel)}`);
+        check(r.shotCancel.first >= 0 && r.shotCancel.second > r.shotCancel.first && r.shotCancel.gap < 20,
+            `shot cancel: expected down + heavy to cancel the standing shot into the crouched shot, got ${JSON.stringify(r.shotCancel)}`);
+        console.log(`shot cancel tap: ${JSON.stringify(r.shotCancelTap)}`);
+        check(r.shotCancelTap.tapped >= 0 && r.shotCancelTap.tapped < r.shotCancelTap.first && r.shotCancelTap.second > r.shotCancelTap.first && r.shotCancelTap.gap < 20,
+            `shot cancel: expected a down + heavy tap before the bullet is out to queue the cancel, got ${JSON.stringify(r.shotCancelTap)}`);
         console.log(`ammo and reload: ${JSON.stringify(rl)}`);
         check(rl.ammoStart === 6 && rl.ammoAfterSix === 0, `ammo: expected 6 bullets, empty after six shots, got ${JSON.stringify(rl)}`);
         check(rl.reloadingOnSeventh && rl.ammoOnSeventh === 0, `reload: expected the seventh press to reload, got ${JSON.stringify(rl)}`);
@@ -526,6 +755,67 @@ const groundedShot = (from, to) => [...range(251, 255), ...range(from, to), ...r
         check(Math.abs(spin.rise - kick.rise) < 0.01, `air medium: expected the spin kick to rise as the air light kick does (${kick.rise.toFixed(2)}), got ${spin.rise.toFixed(2)}`);
         const plain = r.moves["medium, jabbed"];
         check(plain.cells.includes(125), `no armor: expected the jab to interrupt a neutral medium, got ${JSON.stringify(plain)}`);
+        /* Runs last: player 1 keeps the blade dancer in later sessions. */
+        const sw = await page.evaluate(bladeDancerInPage);
+        console.log(`blade dancer: ${JSON.stringify(sw)}`);
+        /* The mannequin's visibility syncs on the render loop, so it is read after two frames. */
+        const swView = await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() =>
+            resolve(window.rooftopRampage.debug.getPlayerViews()[0])))));
+        /* A frame of the wide arc's sweep, with its hit ray drawn. */
+        const arc = await page.evaluate(() => new Promise((resolve) => {
+            const debug = window.rooftopRampage.debug;
+            const idle = { x: 0, y: 0, buttons: 0 };
+            debug.setSimPaused(true);
+            debug.stepSim([{ x: 0, y: 127, buttons: 8 }, idle]);
+            for (let i = 0; i < 18; i++) debug.stepSim([idle, idle]);
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve(debug.getPlayerViews()[0])));
+        }));
+        await page.screenshot({ path: path.join(shotDir, "blade-dancer.png") });
+        await page.evaluate(() => window.rooftopRampage.debug.setSimPaused(false));
+        check(arc.move === "wideArc" && arc.rayLines === 1, `blade dancer view: expected the wide arc drawn with its one hit ray, got ${JSON.stringify({ move: arc.move, rayLines: arc.rayLines })}`);
+        check(sw.kit.p1 === "bladeDancer" && sw.kit.p2 === "gunman" && swView.visible, `blade dancer: expected player 1 built as a visible blade dancer against a gunman, got ${JSON.stringify({ kit: sw.kit, visible: swView.visible })}`);
+        check(sw.lightString.p2Damage === 1700, `blade dancer light string: expected jab, jab, front kick for 1700, got ${JSON.stringify(sw.lightString)}`);
+        check(sw.weave.neutral.p2Damage === 3100 && sw.weave.neutral.hits.length === 3 && !sw.weave.neutral.freeBetween,
+            `blade weave: expected starter, neutral continuation and neutral finisher as a true combo for 3100, got ${JSON.stringify(sw.weave.neutral)}`);
+        check(sw.weave.downDown.p2Damage === 2800 && !sw.weave.downDown.freeBetween && sw.weave.downDown.moves.includes("finDown"),
+            `blade weave: expected starter, down continuation and down finisher as a true combo for 2800, got ${JSON.stringify(sw.weave.downDown)}`);
+        check(sw.weave.late.hits.length === 2 && sw.weave.late.freeBetween,
+            `blade weave: expected a continuation pressed late to land with player 2 free in between, got ${JSON.stringify(sw.weave.late)}`);
+        check(sw.counterJab.p1Damage === 0 && sw.counterJab.p2Damage === 1200 && sw.counterJab.riposte,
+            `counter: expected a countered jab to deal nothing and the riposte to deal 1200, got ${JSON.stringify(sw.counterJab)}`);
+        check(sw.counterShot.p1Damage === 0 && sw.counterShot.riposte && sw.counterShot.p2Damage === 0 && sw.counterShot.bulletsLeft === 0,
+            `counter: expected a countered bullet to end, trigger the riposte and leave the shooter 3 units away untouched, got ${JSON.stringify(sw.counterShot)}`);
+        check(sw.plant.hold.planted >= 0 && sw.plant.hold.plantTicks === 90 && sw.plant.hold.drift < 0.001,
+            `wall plant: expected the plant to hold still for 90 ticks, got ${JSON.stringify(sw.plant.hold)}`);
+        check(sw.plant.slash.after === "plantSlash", `wall plant: expected light to start the plant slash, got ${JSON.stringify(sw.plant.slash)}`);
+        check(sw.plant.jump.after === "wallJump" && sw.plant.jump.awayFromWall > 1.1 && sw.plant.jump.awayFromWall < 1.25 && sw.plant.jump.rise > 0.85 && sw.plant.jump.rise < 1.05,
+            `wall plant: expected jump to leap about 1.2 away from the wall and 1 up in 12 ticks, got ${JSON.stringify(sw.plant.jump)}`);
+        const slashes = (moves) => moves.filter((m) => m === "upwardSlash").length;
+        const au = sw.afterUpSlash;
+        check(slashes(au.upHeavy) === 1 && au.upHeavy.includes("plant") && slashes(au.downHeavy) === 1 && !au.downHeavy.includes("auraSlash")
+            && slashes(au.light) === 1 && au.light.includes("airKick"),
+            `upward slash: expected no heavy attack after it until landing, a wall plant included, and air lights still allowed, got ${JSON.stringify(au)}`);
+        check(sw.upSlashGround.starts === 1 && sw.upSlashGround.airborneAt30,
+            `upward slash: expected one from the ground to use up the airtime's slash, got ${JSON.stringify(sw.upSlashGround)}`);
+        check(sw.plant.down.plantTicks === 30 && sw.plant.down.after !== "descend",
+            `wall plant: expected down held for 30 ticks to drop her, got ${JSON.stringify(sw.plant.down)}`);
+        check(sw.plant.dash.plantTicks === 10 && sw.plant.dash.after === "dash" && sw.plant.dash.awayFromWall > 0.5,
+            `wall plant: expected away + dash to dash her off the wall at once, got ${JSON.stringify(sw.plant.dash)}`);
+        check(sw.plant.downSlash.after === "plantSlash" && sw.plant.downSlash.plantHeight > 1.6 && sw.plant.downSlash.endAboveFloor < 0.01,
+            `wall plant: expected a down-aimed plant slash to last until she lands, got ${JSON.stringify(sw.plant.downSlash)}`);
+        check(sw.plant.neutralDash.plantTicks === 90, `wall plant: expected a neutral dash to leave her on the wall, got ${JSON.stringify(sw.plant.neutralDash)}`);
+        check(sw.plant.backward.planted > 18 && sw.plant.backward.plantTicks === 90,
+            `wall plant: expected her to plant reaching the wall facing away from it, got ${JSON.stringify(sw.plant.backward)}`);
+        check(sw.plant.away.plantTicks === 10 && sw.plant.away.after !== "plantSlash",
+            `wall plant: expected away to drop her off the wall, got ${JSON.stringify(sw.plant.away)}`);
+        check(sw.descend.at > 0 && sw.descend.yBefore - sw.descend.yAt > 0.5 && sw.descend.grounded && Math.abs(sw.descend.floorY - sw.descend.yAt) < 0.001 && sw.descend.endlag === 4,
+            `descend: expected down + dash in the air to land at once with 4 ticks of endlag, got ${JSON.stringify(sw.descend)}`);
+        check(sw.aura.firstAura >= 15 && sw.aura.firstAura <= 18 && sw.aura.maxAuras === 1 && sw.aura.p1Damage === 0 && sw.aura.bulletGoneWithAuraFlying,
+            `aura slash: expected one crescent from the 16th tick that destroys player 2's bullet and flies on, got ${JSON.stringify(sw.aura)}`);
+        check(sw.lungeClose.secondHitReeling && sw.lungeClose.p2Damage === 1500,
+            `spinning lunge: expected 600 then 900, the second hit landing on player 2 still reeling from the first, got ${JSON.stringify(sw.lungeClose)}`);
+        check(sw.lungeHurtbox === 0.6, `spinning lunge: expected a 0.6 hurtbox, got ${sw.lungeHurtbox}`);
+        check(sw.snapshot.hash === sw.snapshot.again, `blade dancer snapshot: a restore mid-weave ends on hash ${sw.snapshot.again}, expected ${sw.snapshot.hash}`);
     } catch (e) {
         failures.push(e.message);
     } finally {

@@ -6,6 +6,7 @@ import { PostGameMenu, POST_GAME_LABELS } from "./postGame";
 import { PauseMenu, PAUSE_LABELS } from "./pauseMenu";
 import { CharacterSelectMenu } from "./characterSelect";
 import { LevelSelectMenu } from "./levelSelect";
+import { BLADE_DANCER_PALETTES } from "./bladeDancer";
 
 /* Blockout screens for the session menus: flat panels, text and fighter frames until the art pass. */
 
@@ -59,9 +60,52 @@ function fighterIcon(name: string, size: string): Image {
     return icon;
 }
 
-/* The sprite sheet for CHARACTER in PALETTE. Only the gunman has sheets; locked characters show his first sheet darkened. */
+/* The sprite sheet for CHARACTER in PALETTE. The gunman has sheets; the blade dancer draws as her greybox mannequin;
+   locked characters show the gunman's first sheet darkened. */
 function fighterSheet(character: Character, palette: number): string {
+    if (character === Character.BladeDancer) {
+        return mannequinSheet(palette);
+    }
     return "./Sprites/Fighter" + (character === Character.Gunman ? palette + 1 : 1) + ".png";
+}
+
+const mannequinSheets: string[] = [];
+
+/* A sheet laid out like the gunman's (8 cells of 32 across) with the blade dancer's mannequin in the idle cell, blade
+   sheathed, and the selected cell, blade drawn and raised, in PALETTE's color. */
+function mannequinSheet(palette: number): string {
+    if (mannequinSheets[palette]) {
+        return mannequinSheets[palette];
+    }
+    const canvas = document.createElement("canvas");
+    canvas.width = 256;
+    canvas.height = (Math.floor(ICON_SELECTED_FRAME / 8) + 1) * 32;
+    const context = canvas.getContext("2d");
+    const color = BLADE_DANCER_PALETTES[palette] || BLADE_DANCER_PALETTES[0];
+    const css = (scale: number) => `rgb(${Math.round(color.r * 255 * scale)}, ${Math.round(color.g * 255 * scale)}, ${Math.round(color.b * 255 * scale)})`;
+    const draw = (cell: number, drawn: boolean) => {
+        const x = (cell % 8) * 32, y = Math.floor(cell / 8) * 32;
+        context.fillStyle = css(0.6);
+        context.fillRect(x + 12, y + 21, 3, 9);
+        context.fillStyle = css(0.75);
+        context.fillRect(x + 17, y + 21, 3, 9);
+        context.fillStyle = css(1);
+        context.fillRect(x + 11, y + 10, 10, 12);
+        context.fillStyle = "rgb(235, 225, 230)";
+        context.fillRect(x + 13, y + 4, 6, 5);
+        context.fillStyle = "rgb(40, 32, 26)";
+        context.fillRect(x + 7, y + 17, 12, 2);
+        context.fillStyle = "rgb(215, 222, 232)";
+        if (drawn) {
+            for (let i = 0; i < 12; i++) context.fillRect(x + 20 + Math.floor(i * 0.6), y + 14 - i, 2, 1);
+        } else {
+            context.fillRect(x + 4, y + 19, 12, 1);
+        }
+    };
+    draw(ICON_IDLE_FRAME, false);
+    draw(ICON_SELECTED_FRAME, true);
+    mannequinSheets[palette] = canvas.toDataURL();
+    return mannequinSheets[palette];
 }
 
 /* Clicks the screens report: the option clicked. */
@@ -237,7 +281,7 @@ export class CharacterSelectScreen extends MenuScreen {
             icon.source = fighterSheet(option, 0);
             icon.alpha = character.playable ? 1 : 0.25;
             tileLayout.addControl(icon, 0, 0);
-            tileLayout.addControl(label("CharacterTileName" + option, 10, character.playable ? character.name : character.name + "\nLOCKED"), 1, 0);
+            tileLayout.addControl(label("CharacterTileName" + option, 10, character.name + (!character.playable ? "\nLOCKED" : character.testing ? "\nTESTING" : "")), 1, 0);
             tiles.addControl(tile, 0, option);
             this._tiles.push(tile);
             this._tileIcons.push(icon);

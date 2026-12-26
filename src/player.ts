@@ -53,21 +53,54 @@ export class Attack extends AnimationState {
     hitCastVectors: Vector3[]; /* where should the hit detection ray go? */
     launchDirection: Vector3; /* where should the player be launched after being hit by this attack? */
     damage: number;
-    ignoresInvulnerability = false; /* does this attack hit a player who cannot be hit, such as one mid-dash or in hitstun? */
+    ignoresInvulnerability = false; /* does this attack hit a player who cannot be hit, such as one mid-dash? */
     minSeparation = 0; /* when nonzero, the player hit ends up at least this far from the attacker once hitstun ends */
     superArmor = false; /* hits during startup and active frames deal damage without hitstun or knockback */
-    hitsOncePerUse = false; /* does this attack hit each player at most once per use? */
     projectile = false; /* fires a bullet from hitCastOffsets[0] along hitCastVectors[0] instead of casting hit rays */
-    playersHit: Player[] = []; /* players this use has hit, for hitsOncePerUse and armored targets; cleared when the attack starts */
+    projectileSize = new Vector3(0.24, 0.05, 0.05); /* the drawn projectile's box, which is also its clash box */
+    projectileHealth = 0; /* health in a clash with another projectile; 0 uses the damage */
+    shrugsWeakerProjectiles = false; /* a clash with a projectile of less health leaves this one's health as it was */
+    playersHit: Player[] = []; /* players this use has hit, each at most once; cleared when the attack starts */
 }
 
 /* A bullet in flight, owned by the player that fired it. VELOCITY is in units per second; ATTACK is the firing
    attack's index in the owner's attack table; LIFE is the seconds left before the bullet expires. */
-interface Projectile {
+export interface Projectile {
     position: Vector3;
     velocity: Vector3;
     attack: number;
     life: number;
+    /* Health left for clashes with other projectiles; 0 or less ends the projectile. */
+    health: number;
+}
+
+/* Projectiles of different players that meet during the tick just stepped clash: each loses the other's health,
+   unless it shrugs off weaker projectiles and the other has less health, and one left at 0 or below ends. Each
+   projectile's path over the tick is tested against the other's as relative motion entering the sum of their boxes. */
+export function resolveProjectileClashes(players: Player[]): void {
+    const all: { owner: Player, p: Projectile, attack: Attack }[] = [];
+    players.forEach((owner) => owner.liveProjectiles().forEach((p) => all.push({ owner, p, attack: owner.attackTable()[p.attack] })));
+    for (let i = 0; i < all.length; i++) {
+        for (let j = i + 1; j < all.length; j++) {
+            const a = all[i], b = all[j];
+            if (a.owner === b.owner || a.p.health <= 0 || b.p.health <= 0) {
+                continue;
+            }
+            const ax = a.p.position.x - a.p.velocity.x * Player.TICK, ay = a.p.position.y - a.p.velocity.y * Player.TICK;
+            const bx = b.p.position.x - b.p.velocity.x * Player.TICK, by = b.p.position.y - b.p.velocity.y * Player.TICK;
+            const hx = (a.attack.projectileSize.x + b.attack.projectileSize.x) / 2;
+            const hy = (a.attack.projectileSize.y + b.attack.projectileSize.y) / 2;
+            const t = segmentBoxEntry(ax - bx, ay - by, (a.p.velocity.x - b.p.velocity.x) * Player.TICK, (a.p.velocity.y - b.p.velocity.y) * Player.TICK,
+                -hx, -hy, hx, hy);
+            if (t === null) {
+                continue;
+            }
+            const aHealth = a.p.health, bHealth = b.p.health;
+            if (!(a.attack.shrugsWeakerProjectiles && bHealth < aHealth)) a.p.health = aHealth - bHealth;
+            if (!(b.attack.shrugsWeakerProjectiles && aHealth < bHealth)) b.p.health = bHealth - aHealth;
+        }
+    }
+    players.forEach((owner) => owner.dropSpentProjectiles());
 }
 
 /* Buttons in an input frame. */
@@ -560,7 +593,7 @@ export abstract class Player implements IDisposable {
             this.playAnimation();
             this.player._canMove = false;
             this.player._canTransition = false;
-            this.player._canBeHit = false;
+            this.player._canBeHit = true;
             this.player._canWallRun = false;
             Player._playSound(Player._hitSound);
         }
@@ -631,7 +664,6 @@ export abstract class Player implements IDisposable {
         this._getupAttack.recoveryFrame = 114;
         this._getupAttack.ignoresInvulnerability = true;
         this._getupAttack.minSeparation = Player.GETUP_MIN_SEPARATION;
-        this._getupAttack.hitsOncePerUse = true;
 
 
         this._setupKit();
@@ -664,6 +696,39 @@ export abstract class Player implements IDisposable {
        run and idle; true when it chose. */
     protected _kitTransition(): boolean {
         return false;
+    }
+
+    /* The hurtbox's height this tick; 1 standing. A kit lowers it for crouched and low-profile states. */
+    protected _hurtboxHeight(): number {
+        return 1;
+    }
+
+    /* Handles HIT before the shared rules, for a kit state that changes what a hit does (a counter, a partial
+       invulnerability); true when the hit is consumed. */
+    protected _interceptHit(hit: HitEvent): boolean {
+        return false;
+    }
+
+    /* Fires a projectile for ATTACK from OFFSET (turned to the facing) along DIRECTION at SPEED units/s for LIFE seconds. */
+    protected _spawnProjectile(attack: Attack, offset: Vector3, direction: Vector3, speed: number, life: number): void {
+        const position = this._faced(offset, new Vector3()).addInPlace(this._position);
+        const velocity = this._faced(direction, new Vector3()).normalize().scaleInPlace(speed);
+        this._projectiles.push({ position, velocity, attack: this.attackTable().indexOf(attack), life,
+            health: attack.projectileHealth || attack.damage });
+    }
+
+    /* The projectiles in flight, for clashes. */
+    public liveProjectiles(): Projectile[] {
+        return this._projectiles;
+    }
+
+    /* Ends projectiles a clash left without health. */
+    public dropSpentProjectiles(): void {
+        this._projectiles = this._projectiles.filter((p) => p.health > 0);
+    }
+
+    public isGrounded(): boolean {
+        return this._grounded;
     }
 
     /* Extra fields for getViewState. */
@@ -703,7 +768,7 @@ export abstract class Player implements IDisposable {
     /* Draws one mesh per bullet at its simulation position, pointing along its path, and hides the spares. */
     protected _syncProjectileMeshes(): void {
         while (this._projectileMeshes.length < this._projectiles.length) {
-            const mesh = MeshBuilder.CreateBox("Player_" + this._playerIndex + "_Bullet", { width: 0.24, height: 0.05, depth: 0.05 }, this._scene);
+            const mesh = MeshBuilder.CreateBox("Player_" + this._playerIndex + "_Bullet", { size: 1 }, this._scene);
             const material = new StandardMaterial(mesh.name + "Material", this._scene);
             material.disableLighting = true;
             material.emissiveColor = Color3.Lerp(PLAYER_COLORS[this._playerIndex] || PLAYER_COLORS[0], Color3.White(), 0.6);
@@ -717,6 +782,7 @@ export abstract class Player implements IDisposable {
             mesh.isVisible = !!projectile;
             if (projectile) {
                 mesh.position.copyFrom(projectile.position);
+                mesh.scaling.copyFrom(this.attackTable()[projectile.attack].projectileSize);
                 mesh.rotation.z = Math.atan2(projectile.velocity.y, projectile.velocity.x);
             }
         });
@@ -893,8 +959,11 @@ export abstract class Player implements IDisposable {
         let deviceType = this._useTouchscreen ? DeviceType.Touch : this.deviceSource.deviceType;
         switch(deviceType) {
             case DeviceType.Keyboard:
-                this._moveInput.copyFromFloats(this._deviceSource.getInput(68) - this._deviceSource.getInput(65), /* D = X+, A = X- */
-                                               this._deviceSource.getInput(87) - this._deviceSource.getInput(83), /* W = Y+, S = Y- */
+            {
+                /* WASD and the arrow keys both steer; holding a letter and its arrow together still counts once. */
+                const held = (a: number, b: number) => (this._deviceSource.getInput(a) || this._deviceSource.getInput(b)) ? 1 : 0;
+                this._moveInput.copyFromFloats(held(68, 39) - held(65, 37), /* D or Right = X+, A or Left = X- */
+                                               held(87, 38) - held(83, 40), /* W or Up = Y+, S or Down = Y- */
                                                0);
                 this._jumpInput = this._deviceSource.getInput(32) != null ? this._deviceSource.getInput(32) != 0 : false;         /* jump = space */
                 this._dashInput = this._deviceSource.getInput(16) != null ? this._deviceSource.getInput(16) != 0 : false;         /* dash = shift */
@@ -902,6 +971,7 @@ export abstract class Player implements IDisposable {
                 this._mediumInput = this._deviceSource.getInput(75) != null ? this._deviceSource.getInput(75) != 0 : false;  /* medium = K */
                 this._heavyInput = this._deviceSource.getInput(76) != null ? this._deviceSource.getInput(76) != 0 : false;    /* heavy = L */
                 break;
+            }
             case DeviceType.DualShock:
                 this._moveInput.copyFromFloats(this._deviceSource.getInput(DualShockInput.LStickXAxis) + this._deviceSource.getInput(DualShockInput.DPadRight) - this._deviceSource.getInput(DualShockInput.DPadLeft),
                                                -this._deviceSource.getInput(DualShockInput.LStickYAxis) + this._deviceSource.getInput(DualShockInput.DPadUp)    - this._deviceSource.getInput(DualShockInput.DPadDown),
@@ -982,14 +1052,9 @@ export abstract class Player implements IDisposable {
                     this._hitCastOffsetActual.addInPlace(this._position);
                     this._faced(currentAttack.hitCastVectors[i], this._hitCastVectorActual);
                     const hurtPlayer = this._firstHurtboxHit(this._hitCastOffsetActual, this._hitCastVectorActual);
-                    if (hurtPlayer){
-                        /* An armored target takes no hitstun, so without this check it would be hit on every active tick. */
-                        if (currentAttack.hitsOncePerUse || hurtPlayer.hasSuperArmor()) {
-                            if (currentAttack.playersHit.indexOf(hurtPlayer) >= 0) {
-                                continue;
-                            }
-                            currentAttack.playersHit.push(hurtPlayer);
-                        }
+                    /* A player who cannot be hit now is not marked, so the same use can still hit them once they can be. */
+                    if (hurtPlayer && (hurtPlayer._canBeHit || currentAttack.ignoresInvulnerability) && currentAttack.playersHit.indexOf(hurtPlayer) < 0){
+                        currentAttack.playersHit.push(hurtPlayer);
                         const launchVectorActual = this._faced(currentAttack.launchDirection, new Vector3());
                         this._game.reportHit(<HitEvent>{hitPlayer: this, hurtPlayer: hurtPlayer, attack: currentAttack, launchVector: launchVectorActual});
                     }
@@ -1034,7 +1099,7 @@ export abstract class Player implements IDisposable {
                 continue;
             }
             const p = player._position;
-            const t = segmentBoxEntry(origin.x, origin.y, vector.x, vector.y, p.x - 0.25, p.y, p.x + 0.25, p.y + 1);
+            const t = segmentBoxEntry(origin.x, origin.y, vector.x, vector.y, p.x - 0.25, p.y, p.x + 0.25, p.y + player._hurtboxHeight());
             if (t !== null && t < closestT) {
                 closestT = t;
                 closest = player;
@@ -1193,6 +1258,9 @@ export abstract class Player implements IDisposable {
         if (this._dead){
             return;
         }
+        if (this._interceptHit(hit)){
+            return;
+        }
         if (this._canBeHit || hit.attack.ignoresInvulnerability){
             if (this.hasSuperArmor()){
                 this._takeDamage(hit.attack.damage);
@@ -1266,6 +1334,13 @@ export abstract class Player implements IDisposable {
     public knockOut(): void {
         if (!this._dead){
             this._takeDamage(this._health);
+        }
+    }
+
+    /* Takes AMOUNT health, as a hit's damage would, with no hitstun or knockback; used by the netplay test hooks. */
+    public loseHealth(amount: number): void {
+        if (!this._dead){
+            this._takeDamage(amount);
         }
     }
 
@@ -1353,8 +1428,7 @@ export abstract class Player implements IDisposable {
         "_wallJumpTimerElapsed", "_jumpTimerElapsed", "_animFrame", "_animFrom", "_animTo", "_animDirection", "_animDelay", "_animTime"];
     }
     protected _simVectors(): string[] {
-        return ["_position", "_velocity", "_knockbackDirection", "_moveInput", "_wallJumpSpeedCurrent",
-        "_jumpDiveKickAttackVelocityCurrent"];
+        return ["_position", "_velocity", "_knockbackDirection", "_moveInput", "_wallJumpSpeedCurrent"];
     }
 
     /* Every animation state, in a fixed order, so a snapshot can name one by index. */
@@ -1388,7 +1462,7 @@ export abstract class Player implements IDisposable {
         this._projectiles.forEach((p) => {
             w.num(p.position.x); w.num(p.position.y); w.num(p.position.z);
             w.num(p.velocity.x); w.num(p.velocity.y); w.num(p.velocity.z);
-            w.num(p.attack); w.num(p.life);
+            w.num(p.attack); w.num(p.life); w.num(p.health);
         });
     }
 
@@ -1414,7 +1488,7 @@ export abstract class Player implements IDisposable {
         this._projectiles = [];
         for (let i = 0; i < projectiles; i++) {
             this._projectiles.push({ position: new Vector3(r.num(), r.num(), r.num()), velocity: new Vector3(r.num(), r.num(), r.num()),
-                attack: r.num(), life: r.num() });
+                attack: r.num(), life: r.num(), health: r.num() });
         }
         this.onHealthChanged.notifyObservers(this._health);
         this.onAmmoChanged.notifyObservers(this.getAmmo());
@@ -1450,7 +1524,7 @@ export abstract class Player implements IDisposable {
     public getViewState() {
         const s = this._spritePlayer;
         return { visible: s.isVisible, x: s.position.x, y: s.position.y, z: s.position.z, cell: s.cellIndex, simFrame: this._animFrame,
-            grounded: this._grounded, simX: this._position.x, simY: this._position.y,
+            grounded: this._grounded, simX: this._position.x, simY: this._position.y, inHitstun: this._currentAnimation === this._hitAnimation,
             armored: this.hasSuperArmor(), tint: [s.color.r, s.color.g, s.color.b],
             knockback: { x: this._knockbackDirection.x, y: this._knockbackDirection.y },
             projectiles: this._projectiles.map((p) => ({ x: p.position.x, y: p.position.y })), palette: this._palette, sheet: s.manager.name,
@@ -1474,8 +1548,12 @@ export abstract class Player implements IDisposable {
         return this._health;
     }
 
-    /* The kit's ammo, for the HUD; 0 for a kit without a gun. */
+    /* The kit's ammo and a full load, for the HUD; 0 for a kit without a gun. */
     public getAmmo(): number {
+        return 0;
+    }
+
+    public getMaxAmmo(): number {
         return 0;
     }
 

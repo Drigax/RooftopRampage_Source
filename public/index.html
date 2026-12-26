@@ -619,7 +619,7 @@ section.moves { margin-bottom: 40px; }
         <div class="toggle" role="group" aria-label="Fighter">
             <span class="toggle-label">FIGHTER</span>
             <button type="button" aria-pressed="true">GUNMAN</button>
-            <button type="button" disabled title="Planned fighter">SWORDSWOMAN</button>
+            <button type="button" disabled title="Planned fighter">BLADE DANCER</button>
             <button type="button" disabled title="Planned fighter">BOWYER</button>
         </div>
         <div class="toggle" role="group" aria-label="Palette">
@@ -703,9 +703,15 @@ section.moves { margin-bottom: 40px; }
         toward: dpad("lr", "toward the wall")
     };
 
+    /* Keyboard directions with the arrow keys noted beside them, as the gamepad cards note the left stick. */
+    function kbDir(keys, arrows) {
+        return '<span class="pad">' + keys + '<span class="stick-note">or<br>' + arrows + '</span></span>';
+    }
+
     var SCHEMES = {
         kb: {
-            move: key("A") + key("D"), up: key("W"), down: key("S"), toward: key("A") + '<span class="op">/</span>' + key("D"),
+            move: kbDir(key("A") + key("D"), "arrows"), up: kbDir(key("W"), "up arrow"), down: kbDir(key("S"), "down arrow"),
+            toward: kbDir(key("A") + '<span class="op">/</span>' + key("D"), "arrows"),
             jump: key("SPACE", true), dash: key("SHIFT", true),
             light: key("J"), medium: key("K"), heavy: key("L")
         },
@@ -1045,7 +1051,7 @@ section.moves { margin-bottom: 40px; }
         function (api, on) { api.setSoundEnabled(on); });
 })();
 </script>
-<script>document.addEventListener('keydown', (evt) => { if (evt.keyCode === 32){ evt.preventDefault()} /*capture space bar press to no longer scroll.*/ });</script>
+<script>document.addEventListener('keydown', (evt) => { if (evt.keyCode === 32 || (evt.keyCode >= 37 && evt.keyCode <= 40)){ evt.preventDefault()} /*capture space bar and arrow key presses to no longer scroll.*/ });</script>
 <!-- Webpack adds a reference to the compiled project bundle here -->
 </body>
 </html>
