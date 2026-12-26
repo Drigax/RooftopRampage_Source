@@ -1,5 +1,6 @@
 import { Game } from "./game"
 import { Player } from "./player"
+import { Gunman } from "./gunman"
 import { AdvancedDynamicTexture, Grid, Image, GUI3DManager, Button, Control, TextBlock, Ellipse, Rectangle, StackPanel } from "@babylonjs/gui"
 import { PLAYER_COLORS } from "./effects"
 import { PostGameMenu } from "./postGame"
@@ -707,7 +708,7 @@ export class GameUI {
             ammoRow.height = "100%";
             ammoRow.horizontalAlignment = mirrored ? Control.HORIZONTAL_ALIGNMENT_LEFT : Control.HORIZONTAL_ALIGNMENT_RIGHT;
             const ammoPips: Rectangle[] = [];
-            for (let round = 0; round < Player.MAX_AMMO; round++) {
+            for (let round = 0; round < Gunman.MAX_AMMO; round++) {
                 const pip = new Rectangle("Player" + (player + 1) + "AmmoPip" + round);
                 pip.height = "14px";
                 pip.width = "12px";

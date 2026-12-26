@@ -3,6 +3,7 @@ import { Game } from "./game"
 import { IDisposable, Scene } from "@babylonjs/core/scene";
 import { DeviceSource } from "@babylonjs/core/DeviceInput";
 import { Player, Attack, AnimationState } from "./player";
+import { Gunman } from "./gunman";
 import { Vector3 } from "@babylonjs/core/Maths";
 import { SimReader, SimWriter } from "./simState";
 
@@ -17,7 +18,7 @@ enum CpuAttack{
     Launcher,
 }
 
-export class CpuPlayer extends Player{
+export class CpuPlayer extends Gunman{
 
     private _dodgePercentage = 0.1;
     private currentBehavior: CpuBehavior = CpuBehavior.Approach;

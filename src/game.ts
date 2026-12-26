@@ -24,6 +24,7 @@ import { PostGameMenu, PostGameOption } from "./postGame";
 import { CharacterSelectMenu } from "./characterSelect";
 import { LevelSelectMenu } from "./levelSelect";
 import { Character } from "./session";
+import { Gunman } from "./gunman";
 import { CubeTexture } from "@babylonjs/core/Materials/Textures/cubeTexture";
 import { createAudioEngine, loadSound } from "./audio";
 import { setupPlayMode } from "./playMode";
@@ -434,7 +435,7 @@ export class Game {
        no longer lists keeps the source stored at connection; touch input is read from the touch gamepad, not the source. */
     private makePlayer(index: number, group: DeviceSource<any>[] | undefined, enabled: boolean, palette: number = index): Player {
         const sources = (group ?? []).map((device) => this.deviceSourceManager.getDeviceSource(device.deviceType, device.deviceSlot) ?? device);
-        const player = new Player(this, this.gameScene, index, sources[0] ?? null, enabled, sources[0]?.deviceType == DeviceType.Touch, palette);
+        const player = new Gunman(this, this.gameScene, index, sources[0] ?? null, enabled, sources[0]?.deviceType == DeviceType.Touch, palette);
         player.deviceSources = sources;
         return player;
     }
