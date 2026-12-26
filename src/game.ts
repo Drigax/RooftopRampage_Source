@@ -26,6 +26,7 @@ import { LevelSelectMenu } from "./levelSelect";
 import { Character } from "./session";
 import { Gunman } from "./gunman";
 import { BladeDancer } from "./bladeDancer";
+import { Bowyer } from "./bowyer";
 import { CubeTexture } from "@babylonjs/core/Materials/Textures/cubeTexture";
 import { createAudioEngine, loadSound } from "./audio";
 import { setupPlayMode } from "./playMode";
@@ -445,6 +446,8 @@ export class Game {
         const touch = sources[0]?.deviceType == DeviceType.Touch;
         const player = character === Character.BladeDancer
             ? new BladeDancer(this, this.gameScene, index, sources[0] ?? null, enabled, touch, palette)
+            : character === Character.Bowyer
+            ? new Bowyer(this, this.gameScene, index, sources[0] ?? null, enabled, touch, palette)
             : new Gunman(this, this.gameScene, index, sources[0] ?? null, enabled, touch, palette);
         player.deviceSources = sources;
         return player;
@@ -457,7 +460,7 @@ export class Game {
     }
 
     private static kitOfPlayer(player: Player): Character {
-        return player instanceof BladeDancer ? Character.BladeDancer : Character.Gunman;
+        return player instanceof BladeDancer ? Character.BladeDancer : player instanceof Bowyer ? Character.Bowyer : Character.Gunman;
     }
 
     /* Replaces each session player whose kit differs from its slot's character with a fresh fighter of that kit, on the

@@ -7,6 +7,7 @@ import { PauseMenu, PAUSE_LABELS } from "./pauseMenu";
 import { CharacterSelectMenu } from "./characterSelect";
 import { LevelSelectMenu } from "./levelSelect";
 import { BLADE_DANCER_PALETTES } from "./bladeDancer";
+import { BOWYER_PALETTES } from "./bowyer";
 
 /* Blockout screens for the session menus: flat panels, text and fighter frames until the art pass. */
 
@@ -60,30 +61,33 @@ function fighterIcon(name: string, size: string): Image {
     return icon;
 }
 
-/* The sprite sheet for CHARACTER in PALETTE. The gunman has sheets; the blade dancer draws as her greybox mannequin;
+/* The sprite sheet for CHARACTER in PALETTE. The gunman has sheets; the greybox kits draw as their mannequins;
    locked characters show the gunman's first sheet darkened. */
 function fighterSheet(character: Character, palette: number): string {
-    if (character === Character.BladeDancer) {
-        return mannequinSheet(palette);
+    if (character === Character.BladeDancer || character === Character.Bowyer) {
+        return mannequinSheet(character, palette);
     }
     return "./Sprites/Fighter" + (character === Character.Gunman ? palette + 1 : 1) + ".png";
 }
 
-const mannequinSheets: string[] = [];
+const mannequinSheets = new Map<string, string>();
 
-/* A sheet laid out like the gunman's (8 cells of 32 across) with the blade dancer's mannequin in the idle cell, blade
-   sheathed, and the selected cell, blade drawn and raised, in PALETTE's color. */
-function mannequinSheet(palette: number): string {
-    if (mannequinSheets[palette]) {
-        return mannequinSheets[palette];
+/* A sheet laid out like the gunman's (8 cells of 32 across) with a greybox kit's mannequin in PALETTE's color: at rest
+   in the idle cell, and ready in the selected cell (the blade dancer's blade drawn and raised, the bowyer's bow drawn
+   with an arrow nocked). */
+function mannequinSheet(character: Character, palette: number): string {
+    const key = character + ":" + palette;
+    if (mannequinSheets.has(key)) {
+        return mannequinSheets.get(key);
     }
     const canvas = document.createElement("canvas");
     canvas.width = 256;
     canvas.height = (Math.floor(ICON_SELECTED_FRAME / 8) + 1) * 32;
     const context = canvas.getContext("2d");
-    const color = BLADE_DANCER_PALETTES[palette] || BLADE_DANCER_PALETTES[0];
+    const palettes = character === Character.Bowyer ? BOWYER_PALETTES : BLADE_DANCER_PALETTES;
+    const color = palettes[palette] || palettes[0];
     const css = (scale: number) => `rgb(${Math.round(color.r * 255 * scale)}, ${Math.round(color.g * 255 * scale)}, ${Math.round(color.b * 255 * scale)})`;
-    const draw = (cell: number, drawn: boolean) => {
+    const draw = (cell: number, ready: boolean) => {
         const x = (cell % 8) * 32, y = Math.floor(cell / 8) * 32;
         context.fillStyle = css(0.6);
         context.fillRect(x + 12, y + 21, 3, 9);
@@ -93,19 +97,33 @@ function mannequinSheet(palette: number): string {
         context.fillRect(x + 11, y + 10, 10, 12);
         context.fillStyle = "rgb(235, 225, 230)";
         context.fillRect(x + 13, y + 4, 6, 5);
-        context.fillStyle = "rgb(40, 32, 26)";
-        context.fillRect(x + 7, y + 17, 12, 2);
-        context.fillStyle = "rgb(215, 222, 232)";
-        if (drawn) {
-            for (let i = 0; i < 12; i++) context.fillRect(x + 20 + Math.floor(i * 0.6), y + 14 - i, 2, 1);
+        if (character === Character.Bowyer) {
+            context.fillStyle = "rgb(46, 31, 26)";
+            context.fillRect(x + 10, y + 5, 3, 8);
+            context.fillStyle = "rgb(140, 92, 46)";
+            if (ready) {
+                for (let i = 0; i < 7; i++) context.fillRect(x + 24 - Math.floor(i / 3), y + 8 + i, 2, 1);
+                for (let i = 0; i < 7; i++) context.fillRect(x + 22 + Math.floor(i / 3), y + 15 + i, 2, 1);
+                context.fillStyle = "rgb(220, 220, 205)";
+                context.fillRect(x + 15, y + 15, 12, 1);
+            } else {
+                context.fillRect(x + 20, y + 14, 2, 12);
+            }
         } else {
-            context.fillRect(x + 4, y + 19, 12, 1);
+            context.fillStyle = "rgb(40, 32, 26)";
+            context.fillRect(x + 7, y + 17, 12, 2);
+            context.fillStyle = "rgb(215, 222, 232)";
+            if (ready) {
+                for (let i = 0; i < 12; i++) context.fillRect(x + 20 + Math.floor(i * 0.6), y + 14 - i, 2, 1);
+            } else {
+                context.fillRect(x + 4, y + 19, 12, 1);
+            }
         }
     };
     draw(ICON_IDLE_FRAME, false);
     draw(ICON_SELECTED_FRAME, true);
-    mannequinSheets[palette] = canvas.toDataURL();
-    return mannequinSheets[palette];
+    mannequinSheets.set(key, canvas.toDataURL());
+    return mannequinSheets.get(key);
 }
 
 /* Clicks the screens report: the option clicked. */

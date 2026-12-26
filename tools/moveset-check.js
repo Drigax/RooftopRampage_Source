@@ -229,6 +229,167 @@ function bladeDancerInPage() {
     return out;
 }
 
+/* Runs in the page: the bowyer's greybox kit on player 1 against a gunman player 2. Each case starts a fresh game with
+   player 1 choosing the bowyer, the last tile, in character select, places the players, and steps a script. */
+function bowyerInPage() {
+    const rr = window.rooftopRampage;
+    const debug = rr.debug;
+    const CONFIRM = 64, JUMP = 1, DASH = 2, LIGHT = 4, MEDIUM = 8, HEAVY = 16;
+    const idle = { x: 0, y: 0, buttons: 0 };
+    const out = {};
+    debug.setSimPaused(true);
+    const views = () => debug.getPlayerViews();
+    const health = () => rr.getMatchState().players.map((p) => p.health);
+    const startBattle = (p1x = -3, p2x = -2.5) => {
+        debug.beginSession(2, 7);
+        let selectTicks = 0;
+        for (let i = 0; i < 400 && debug.getPhase() !== "Battle"; i++) {
+            const selecting = debug.getPhase() === "CharacterSelect";
+            /* Three presses right reach the last tile from any tile, then confirms. */
+            const p1 = selecting && selectTicks < 18 ? { x: selectTicks % 6 < 2 ? 127 : 0, y: 0, buttons: 0 } : { x: 0, y: 0, buttons: i % 10 === 5 ? CONFIRM : 0 };
+            if (selecting) selectTicks++;
+            debug.stepSim([p1, { x: 0, y: 0, buttons: i % 10 === 5 && (!selecting || selectTicks > 18) ? CONFIRM : 0 }]);
+        }
+        for (let i = 0; i < 240; i++) debug.stepSim([idle, idle]);
+        debug.placePlayer(0, p1x);
+        debug.placePlayer(1, p2x);
+        for (let i = 0; i < 40; i++) debug.stepSim([idle, idle]);
+        /* Player 2 turns to face player 1. */
+        for (let i = 0; i < 2; i++) debug.stepSim([idle, { x: p2x > p1x ? -127 : 127, y: 0, buttons: 0 }]);
+        for (let i = 0; i < 20; i++) debug.stepSim([idle, idle]);
+    };
+    const run = (ticks, p1, p2 = () => idle) => {
+        const log = [];
+        for (let t = 0; t < ticks; t++) {
+            debug.stepSim([p1(t) || idle, p2(t) || idle]);
+            const [a, b] = views();
+            log.push({ t, a, b, h: health() });
+        }
+        return log;
+    };
+    const tap = (button, y = 0) => ({ x: 0, y, buttons: button });
+    const damage = (log) => [log[0].h[0] - log[log.length - 1].h[0], log[0].h[1] - log[log.length - 1].h[1]];
+    startBattle();
+    out.kit = { p1: views()[0].kit, p2: views()[1].kit || "gunman" };
+    /* Bow smack, then smack 2 from a press in smack 1's window. */
+    {
+        startBattle();
+        const log = run(50, (t) => (t === 0 || t === 7) ? tap(LIGHT) : idle);
+        out.smacks = { p2Damage: damage(log)[1], moves: log.filter((e, i) => i === 0 || log[i - 1].a.move !== e.a.move).map((e) => e.a.move) };
+    }
+    /* The sweep kick trips player 2 upward. */
+    {
+        startBattle();
+        const log = run(40, (t) => t < 3 ? tap(LIGHT, -127) : idle);
+        out.sweep = { p2Damage: damage(log)[1], p2Rose: Math.max(...log.map((e) => e.b.simY)) - log[0].b.simY };
+    }
+    /* Charged arrows at player 2 4 units away: medium held for HOLD ticks, then let go. */
+    const shoot = (hold) => {
+        startBattle(-3, 1);
+        let level = 0;
+        const log = run(80, (t) => t < hold ? tap(MEDIUM) : idle);
+        log.forEach((e) => { if (e.a.chargeLevel > level) level = e.a.chargeLevel; });
+        return { p2Damage: damage(log)[1], level };
+    };
+    out.arrows = { level1: shoot(3), level2: shoot(30), level3: shoot(60) };
+    /* At most two arrows fly at once: three quick level 1 shots at player 2 placed far away. */
+    {
+        startBattle(-6, 6);
+        const log = run(60, (t) => (t % 18) < 3 && t < 54 ? tap(MEDIUM) : idle);
+        out.maxArrows = Math.max(...log.map((e) => e.a.projectiles.length));
+    }
+    /* A level 3 arrow passes through player 2 and flies on. */
+    {
+        startBattle(-3, 0);
+        const log = run(80, (t) => t < 60 ? tap(MEDIUM) : idle);
+        const hit = log.findIndex((e, i) => i > 0 && e.h[1] < log[i - 1].h[1]);
+        out.pierce = { hit, flyingAfter: hit >= 0 && hit + 2 < log.length ? log[hit + 2].a.projectiles.length : -1, p2Damage: damage(log)[1] };
+    }
+    /* A level 3 arrow meets player 2's bullet head-on: the bullet ends, the arrow flies on and hits. */
+    {
+        startBattle(-4, 4);
+        const log = run(110, (t) => t < 60 ? tap(MEDIUM) : idle, (t) => t === 40 ? tap(HEAVY) : idle);
+        out.clash = { p1Damage: damage(log)[0], p2Damage: damage(log)[1] };
+    }
+    /* The slide: its low hurtbox, its trip, and its 3 units. */
+    {
+        startBattle(-3, 0);
+        const log = run(50, (t) => t < 3 ? tap(HEAVY, -127) : idle);
+        const slid = log.filter((e) => e.a.move === "slide");
+        out.slide = { hurtbox: Math.min(...slid.map((e) => e.a.hurtbox)), p2Damage: damage(log)[1] };
+        startBattle(-3, 5);
+        const x0 = views()[0].simX;
+        const far = run(50, (t) => t < 3 ? tap(HEAVY, -127) : idle);
+        out.slide.distance = far[far.length - 1].a.simX - x0;
+    }
+    /* The backdash hops about 2 units back; the front flip moves 1.5 forward in the flip stance and lands. */
+    {
+        startBattle(-3, 5);
+        const x0 = views()[0].simX;
+        const back = run(30, (t) => t < 3 ? tap(HEAVY) : idle);
+        out.backdash = { distance: x0 - back[back.length - 1].a.simX, hittable: back.filter((e) => e.a.move === "backdash").every((e) => e.a.canBeHit) };
+        startBattle(-3, 5);
+        const fx = views()[0].simX;
+        const flip = run(45, (t) => t < 3 ? tap(HEAVY, 127) : idle);
+        const flipped = flip.filter((e) => e.a.move === "flip");
+        out.flip = { ticks: flipped.length, distance: flip[flip.length - 1].a.simX - fx, peak: Math.max(...flip.map((e) => e.a.simY)) - flip[0].a.simY + 0.04,
+            bottom: Math.min(...flipped.map((e) => e.a.hurtboxBottom)), landed: flip.some((e) => e.a.move === "flipLand") };
+    }
+    /* The axe kick from the flip lands on a standing player 2, who bounces up. */
+    {
+        startBattle(-3, -2.2);
+        const log = run(60, (t) => t < 3 ? tap(HEAVY, 127) : t === 10 ? tap(LIGHT) : idle);
+        const hit = log.findIndex((e, i) => i > 0 && e.h[1] < log[i - 1].h[1]);
+        out.axe = { p2Damage: damage(log)[1], bounced: hit >= 0 && Math.max(...log.slice(hit).map((e) => e.b.simY)) - log[hit].b.simY > 0.3,
+            landed: log.some((e) => e.a.move === "axeLand") };
+    }
+    /* The wall kick: a jump toward the left wall, facing it, and one with her back to it. */
+    const wallKick = (approach) => {
+        startBattle(-100, 3);
+        for (let i = 0; i < 3; i++) debug.stepSim([{ x: -127, y: 0, buttons: 0 }, idle]);
+        const log = run(60, approach);
+        const at = log.findIndex((e) => e.a.move === "wallKick");
+        return { at, away: at >= 0 && at + 12 < log.length ? log[at + 12].a.simX - log[at].a.simX : null, landed: log.some((e) => e.a.move === "flipLand") };
+    };
+    out.wallKick = {
+        facing: wallKick((t) => ({ x: -127, y: 0, buttons: t < 12 ? JUMP : 0 })),
+        backward: wallKick((t) => t < 6 ? { x: 127, y: 0, buttons: 0 } : t < 18 ? tap(JUMP) : { x: -127, y: 0, buttons: 0 })
+    };
+    /* Drawing in the air falls at half the engine's speed. */
+    {
+        startBattle(-3, 5);
+        const log = run(40, (t) => t < 12 ? tap(JUMP) : tap(MEDIUM));
+        const drawn = log.filter((e, i) => i > 0 && e.a.move === "draw" && log[i - 1].a.move === "draw" && !e.a.grounded);
+        out.airDraw = { fall: drawn.length > 2 ? (drawn[1].a.simY - drawn[2].a.simY) * 60 : null };
+    }
+    /* Drawing keeps her facing: walking back while drawing, then a dash back that keeps the charge and returns to the draw. */
+    {
+        startBattle(-3, 6);
+        const x0 = views()[0].simX;
+        const log = run(110, (t) => t < 20 ? tap(MEDIUM) : t < 40 ? { x: -127, y: 0, buttons: MEDIUM } : t < 43 ? { x: -127, y: 0, buttons: MEDIUM | DASH } : t < 70 ? tap(MEDIUM) : idle);
+        const firstDash = log.findIndex((e) => e.a.move === "dash");
+        const backAfter = log.slice(firstDash).findIndex((e) => e.a.move === "draw");
+        const released = log.findIndex((e) => e.a.move === "release");
+        out.drawFacing = { walkedBack: log[19].a.simX - log[39].a.simX, dash: firstDash, dashedBack: firstDash >= 0 ? log[firstDash].a.simX - log[firstDash + 10].a.simX : null,
+            redrawn: backAfter > 0, facedRightThroughout: log.slice(0, released >= 0 ? released + 1 : log.length).every((e) => !e.a.facingLeft),
+            levelAtRelease: released > 0 ? log[released - 1].a.chargeLevel : 0, p1x: log[log.length - 1].a.simX - x0 };
+    }
+    /* A snapshot taken mid-draw replays to the same hash, an arrow in flight included. */
+    {
+        startBattle(-4, 4);
+        run(20, () => tap(MEDIUM));
+        const bytes = debug.saveSim();
+        const script = (t) => t < 5 ? tap(MEDIUM) : t === 20 ? tap(HEAVY, 127) : t === 30 ? tap(LIGHT) : idle;
+        run(60, script);
+        const hash = debug.hashSim();
+        debug.loadSim(bytes);
+        run(60, script);
+        out.snapshot = { hash, again: debug.hashSim() };
+    }
+    debug.setSimPaused(false);
+    return out;
+}
+
 /* Runs in the page: plays each move and returns its cells and damage. */
 function movesInPage() {
     const rr = window.rooftopRampage;
@@ -816,6 +977,44 @@ const groundedShot = (from, to) => [...range(251, 255), ...range(from, to), ...r
             `spinning lunge: expected 600 then 900, the second hit landing on player 2 still reeling from the first, got ${JSON.stringify(sw.lungeClose)}`);
         check(sw.lungeHurtbox === 0.6, `spinning lunge: expected a 0.6 hurtbox, got ${sw.lungeHurtbox}`);
         check(sw.snapshot.hash === sw.snapshot.again, `blade dancer snapshot: a restore mid-weave ends on hash ${sw.snapshot.again}, expected ${sw.snapshot.hash}`);
+        /* Runs after the blade dancer: player 1 picks the bowyer from whichever tile it was left on. */
+        const bw = await page.evaluate(bowyerInPage);
+        console.log(`bowyer: ${JSON.stringify(bw)}`);
+        const bwView = await page.evaluate(() => new Promise((resolve) => {
+            const debug = window.rooftopRampage.debug;
+            debug.setSimPaused(true);
+            for (let i = 0; i < 30; i++) debug.stepSim([{ x: 0, y: 0, buttons: 8 }, { x: 0, y: 0, buttons: 0 }]);
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve(debug.getPlayerViews()[0])));
+        }));
+        await page.screenshot({ path: path.join(shotDir, "bowyer.png") });
+        await page.evaluate(() => window.rooftopRampage.debug.setSimPaused(false));
+        check(bw.kit.p1 === "bowyer" && bw.kit.p2 === "gunman" && bwView.visible && bwView.move === "draw",
+            `bowyer: expected player 1 built as a visible bowyer, drawn mid-draw, against a gunman, got ${JSON.stringify({ kit: bw.kit, visible: bwView.visible, move: bwView.move })}`);
+        check(bw.smacks.p2Damage === 1400 && bw.smacks.moves.includes("smack2"), `bow smacks: expected smack and smack 2 for 1400, got ${JSON.stringify(bw.smacks)}`);
+        check(bw.sweep.p2Damage === 700 && bw.sweep.p2Rose > 0.2, `sweep kick: expected 700 and player 2 tripped upward, got ${JSON.stringify(bw.sweep)}`);
+        check(bw.arrows.level1.p2Damage === 400 && bw.arrows.level1.level === 1 && bw.arrows.level2.p2Damage === 1000 && bw.arrows.level2.level === 2
+            && bw.arrows.level3.p2Damage === 1600 && bw.arrows.level3.level === 3,
+            `charged arrows: expected 400, 1000 and 1600 at levels 1, 2 and 3, got ${JSON.stringify(bw.arrows)}`);
+        check(bw.maxArrows === 2, `charged arrows: expected at most two in flight, got ${bw.maxArrows}`);
+        check(bw.pierce.hit >= 0 && bw.pierce.flyingAfter === 1 && bw.pierce.p2Damage === 1600,
+            `level 3 arrow: expected it to hit player 2 and fly on, got ${JSON.stringify(bw.pierce)}`);
+        check(bw.clash.p1Damage === 0 && bw.clash.p2Damage === 1600,
+            `arrow clash: expected a level 3 arrow to end player 2's bullet and still hit for 1600, got ${JSON.stringify(bw.clash)}`);
+        check(bw.slide.hurtbox === 0.45 && bw.slide.p2Damage === 600 && bw.slide.distance > 2.8 && bw.slide.distance < 3.3,
+            `slide: expected a 0.45 hurtbox, 600 damage and about 3 units, got ${JSON.stringify(bw.slide)}`);
+        check(bw.backdash.distance > 1.9 && bw.backdash.distance < 2.1 && bw.backdash.hittable,
+            `backdash: expected a hittable hop of about 2 units back, got ${JSON.stringify(bw.backdash)}`);
+        check(bw.flip.ticks === 30 && bw.flip.distance > 1.4 && bw.flip.distance < 1.6 && bw.flip.bottom === 0.4 && bw.flip.landed,
+            `front flip: expected 30 ticks in the flip stance (hurtbox from 0.4 up), 1.5 units forward, then the landing, got ${JSON.stringify(bw.flip)}`);
+        check(bw.axe.p2Damage === 1300 && bw.axe.bounced && bw.axe.landed,
+            `axe kick: expected 1300 on a standing player 2, who bounces up, then the landing, got ${JSON.stringify(bw.axe)}`);
+        check(bw.wallKick.facing.at >= 0 && bw.wallKick.facing.away > 1 && bw.wallKick.backward.at >= 0 && bw.wallKick.backward.away > 1,
+            `wall kick: expected a kick far off the wall facing it or with her back to it, got ${JSON.stringify(bw.wallKick)}`);
+        check(bw.airDraw.fall !== null && Math.abs(bw.airDraw.fall - 2.5) < 0.01, `air draw: expected a fall of 2.5 units/s while drawing in the air, got ${JSON.stringify(bw.airDraw)}`);
+        check(bw.drawFacing.walkedBack > 0.3 && bw.drawFacing.dash >= 0 && bw.drawFacing.dashedBack > 1 && bw.drawFacing.redrawn
+            && bw.drawFacing.facedRightThroughout && bw.drawFacing.levelAtRelease === 3,
+            `draw facing: expected a backward walk and a backward dash out of the draw, still facing forward, back into the draw with the charge kept to level 3, got ${JSON.stringify(bw.drawFacing)}`);
+        check(bw.snapshot.hash === bw.snapshot.again, `bowyer snapshot: a restore mid-draw ends on hash ${bw.snapshot.again}, expected ${bw.snapshot.hash}`);
     } catch (e) {
         failures.push(e.message);
     } finally {

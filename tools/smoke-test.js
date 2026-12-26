@@ -11,7 +11,7 @@
  * X as a select, and starts a session, and plays a two-player game
  * (keyboard and emulated gamepad, one menu player until the gamepad chooses Two Players and keeps player 1):
  * character select, level select by countdown, a lost stock, the getup attack and
- * the game's end, then the post-game menu (Character select beating Rematch, a locked character, palette clashes
+ * the game's end, then the post-game menu (Character select beating Rematch, palette clashes
  * resolved while hovering and cycling, the loser picking the level), each player pausing and resuming the second
  * game with only the pausing player choosing, and a keyboard Exit to the main menu.
  *
@@ -440,16 +440,15 @@ function emulateGamepad(presentAtLoad) {
         expect("character select beats rematch", m?.screen === "characterSelect" && m.choices.every((c) => c.hovered === 0)
             && m.palettes[0] === 0 && m.palettes[1] === 1, m);
 
-        /* Player 1 (pad) chooses the gunman in palette 0. Player 2 (keyboard) cannot pick the locked bowyer, asks for
-           palette 0 on that one-palette tile, and moving back onto the gunman shows the free palette 1 while keeping
-           the preference; cycling skips the taken palette, and player 2 chooses palette 1. */
+        /* Player 1 (pad) chooses the gunman in palette 0. Player 2 (keyboard) hovers the bowyer, asks for palette 0 there,
+           and moving back onto the gunman shows the free palette 1 while keeping the preference; cycling skips the
+           taken palette, and player 2 chooses palette 1. */
         await padPress(0);
         await holdKey("KeyD");
         await holdKey("KeyD");
-        await holdKey("KeyJ");
         m = await getMenu();
         await shot(name("7-character-select"));
-        expect("locked character cannot be selected", m?.choices[0].selected === 0 && m.choices[1].hovered === 2 && m.choices[1].selected === null, m);
+        expect("player 2 hovers the bowyer", m?.choices[0].selected === 0 && m.choices[1].hovered === 2 && m.choices[1].selected === null, m);
         await holdKey("KeyW");
         await holdKey("KeyA");
         await holdKey("KeyA");

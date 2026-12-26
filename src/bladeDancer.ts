@@ -5,6 +5,7 @@ import { DeviceSource } from "@babylonjs/core/DeviceInput";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { Game } from "./game";
 import { Player, Attack, AnimationState, HitEvent, InputButton } from "./player";
+import { GreyboxPlayer, Pair } from "./greybox";
 import { SimReader } from "./simState";
 import { PLAYER_COLORS } from "./effects";
 
@@ -21,8 +22,6 @@ const SWEEPS = {
     airRisingArc: [[1, 0], [0.891, 0.454], [0.5878, 0.809], [0.1564, 0.9877], [-0.309, 0.9511], [-0.7071, 0.7071]]
 };
 
-type Pair = [number, number];
-
 /* How the mannequin draws a move: what swings (the blade, a leg, or the pommel on the scabbard hand), whether the
    windup holds the blade sheathed in the draw position, and whether she crouches. */
 interface Look {
@@ -31,28 +30,13 @@ interface Look {
     crouch?: boolean;
 }
 
-/* A move's frame data in ticks, with its hit rays. SWEEP replaces VECTORS with one ray per active tick. */
-interface MoveSpec {
-    startup: number;
-    active: number;
-    recovery: number;
-    damage: number;
-    hitstun: number;
-    launch: Pair;
-    offsets: Pair[];
-    vectors: Pair[];
-    sweep?: number[][];
-    air?: boolean;
-    look: Look;
-}
-
 /* Palette colors for the mannequin, indexed by palette. */
 export const BLADE_DANCER_PALETTES = [new Color3(0.82, 0.27, 0.42), new Color3(0.25, 0.65, 0.63)];
 
 /* The blade dancer's greybox kit: pommel jabs and kicks, the blade weave, the wide arc anti-air, the spinning lunge,
    air slashes and the plunge, the counter and riposte, the upward slash, the aura slash, the wall plant and the
    descend. She draws as a box mannequin with her active hit rays as lines. Moves and values: Greybox Kits. */
-export class BladeDancer extends Player {
+export class BladeDancer extends GreyboxPlayer<Look> {
     public static readonly RUN_SPEED = 3.3;
     /* Ticks the wall plant holds before she drops. */
     public static readonly PLANT_TICKS = 90;
@@ -98,7 +82,6 @@ export class BladeDancer extends Player {
     protected _wallJumpAnimation = new AnimationState();
 
     /* Simulation state of the kit. */
-    protected _prevButtons = 0; /* the buttons held last tick, for presses */
     protected _lightQueued = 0; /* a light press buffered for the next jab or kick of the string */
     protected _weaveQueued = 0; /* the buffered blade weave step's direction plus 2 (1 down, 2 neutral, 3 up), or 0 */
     protected _plantTicks = 0;
@@ -111,90 +94,17 @@ export class BladeDancer extends Player {
     protected _upSlashUsed = false;
 
     /* Presentation. */
-    protected _looks = new Map<AnimationState, Look>();
-    protected _view: TransformNode;
-    protected _parts: { [name: string]: Mesh } = {};
     protected _bladePivot: TransformNode;
     protected _legPivot: TransformNode;
-    protected _rayMeshes: Mesh[] = [];
     protected _plantMeterSegments: Mesh[] = [];
     protected _plantMeter: TransformNode;
     protected _aura: Mesh;
     protected _ghosts: { mesh: Mesh, born: number }[] = [];
-    protected _viewVisible = false;
     protected _lastViewState: AnimationState | null = null;
 
     constructor(game: Game, scene: Scene, playerIndex: number, deviceSource: DeviceSource<any>, enabled: boolean = false, useTouchscreen: boolean = false, palette: number = playerIndex) {
         super(game, scene, playerIndex, deviceSource, enabled, useTouchscreen, palette);
         this._init();
-    }
-
-    /* Builds MOVE into ATTACK: a cell per tick, so frames count ticks from the move's start. */
-    protected _defineMove(attack: Attack, spec: MoveSpec): void {
-        const self = this;
-        attack.player = this;
-        attack.spritePlayer = this._spritePlayer;
-        attack.from = 0;
-        attack.to = spec.startup + spec.active + spec.recovery - 1;
-        attack.speed = 16;
-        attack.loop = false;
-        attack.canCancelAfter = attack.to;
-        attack.startupFrame = 0;
-        attack.activeFrame = spec.startup;
-        attack.recoveryFrame = spec.startup + spec.active;
-        attack.damage = spec.damage;
-        attack.hitstun = spec.hitstun;
-        attack.launchDirection = new Vector3(spec.launch[0], spec.launch[1], 0);
-        attack.hitCastOffsets = spec.offsets.map(([x, y]) => new Vector3(x, y, 0));
-        attack.hitCastVectors = (spec.sweep ? [spec.sweep[0] as Pair] : spec.vectors).map(([x, y]) => new Vector3(x, y, 0));
-        attack.doesMovement = false;
-        attack.start = function () {
-            this.playAnimation();
-            self._canMove = false;
-            self._canTransition = false;
-            self._canBeHit = true;
-            self._canWallRun = false;
-        };
-        attack.stop = () => {};
-        const sweep = spec.sweep;
-        attack.update = () => {
-            if (spec.air && this._grounded) {
-                this._changeAnimationState(this._idleAnimation);
-                return;
-            }
-            if (sweep) {
-                const step = Math.max(0, Math.min(this._animFrame - attack.activeFrame, sweep.length - 1));
-                attack.hitCastVectors = [new Vector3(sweep[step][0], sweep[step][1], 0)];
-            }
-        };
-        attack.onAnimationEnd = () => this._endMove();
-        this._looks.set(attack, spec.look);
-    }
-
-    /* Back to idle on the ground, the fall in the air. */
-    protected _endMove(): void {
-        this._changeAnimationState(this._grounded ? this._idleAnimation : this._fallAnimation);
-    }
-
-    /* A state that holds the player for TICKS ticks, then calls END. */
-    protected _defineTimed(state: AnimationState, ticks: number, end: () => void, canBeHit = true): void {
-        const self = this;
-        state.player = this;
-        state.spritePlayer = this._spritePlayer;
-        state.from = 0;
-        state.to = ticks - 1;
-        state.speed = 16;
-        state.loop = false;
-        state.canCancelAfter = state.to;
-        state.start = function () {
-            this.playAnimation();
-            self._canMove = false;
-            self._canTransition = false;
-            self._canBeHit = canBeHit;
-            self._canWallRun = false;
-        };
-        state.stop = () => {};
-        state.onAnimationEnd = end;
     }
 
     protected _setupKit(): void {
@@ -394,15 +304,7 @@ export class BladeDancer extends Player {
         };
         this._looks.set(this._descendAnimation, { limb: "blade", crouch: true });
 
-        /* Her dash can be hit. */
-        const dashStart = this._dashAnimation.start;
-        this._dashAnimation.start = function () {
-            dashStart.call(this);
-            (this.player as BladeDancer)._canBeHit = true;
-        };
-
-        this._spritePlayer.isVisible = false;
-        this._buildView();
+        this._finishGreyboxSetup();
     }
 
     /* The plant slash's aim as a unit-length forward-facing vector of 1.0. */
@@ -410,38 +312,12 @@ export class BladeDancer extends Player {
         return this._plantAim > 0 ? new Vector3(0.7071, 0.7071, 0) : this._plantAim < 0 ? new Vector3(0.7071, -0.7071, 0) : new Vector3(1, 0, 0);
     }
 
-    protected _buttons(): number {
-        return (this._jumpInput ? InputButton.Jump : 0) | (this._dashInput ? InputButton.Dash : 0) | (this._lightAttackInput ? InputButton.Light : 0)
-            | (this._mediumInput ? InputButton.Medium : 0) | (this._heavyInput ? InputButton.Heavy : 0);
-    }
-
-    /* Whether BUTTON went down this tick. */
-    protected _pressed(button: InputButton): boolean {
-        return (this._buttons() & button) !== 0 && (this._prevButtons & button) === 0;
-    }
-
-    /* The wall she is touching and holding the stick toward, whichever way she faces: -1 left, 1 right, 0 neither. Touching
-       is the same reach as the engine's wall check, its ray offset plus its length from her position. */
-    protected _wallHeld(): number {
-        const reach = this._wallRaycastOffset.x + this._wallRaycastLength;
-        if (this._moveInput.x < 0 && this._position.x - this._game.playerMinPosition.x <= reach) return -1;
-        if (this._moveInput.x > 0 && this._game.playerMaxPosition.x - this._position.x <= reach) return 1;
-        return 0;
-    }
-
-    /* -1 down, 0 neutral, 1 up, from the stick. */
-    protected _stickY(): number {
-        return this._moveInput.y > 0 ? 1 : this._moveInput.y < 0 ? -1 : 0;
-    }
-
-    public step(input?: any): void {
-        super.step(input);
+    protected _afterKitStep(): void {
         /* The upward slash's startup ticks on the ground do not count as landing. */
         if (this._grounded && this._currentAnimation !== this._upwardSlash) {
             this._lastPlantWall = 0;
             this._upSlashUsed = false;
         }
-        this._prevButtons = this._buttons();
     }
 
     /* Runs every tick the player is not dead or in hitstun: the light string's and the blade weave's buffered presses,
@@ -558,7 +434,7 @@ export class BladeDancer extends Player {
     }
 
     protected _simNumbers(): string[] {
-        return [...super._simNumbers(), "_prevButtons", "_lightQueued", "_weaveQueued", "_plantTicks", "_plantDownTicks", "_lastPlantWall", "_plantAim",
+        return [...super._simNumbers(), "_lightQueued", "_weaveQueued", "_plantTicks", "_plantDownTicks", "_lastPlantWall", "_plantAim",
             "_riposteDamage", "_descendFrom"];
     }
 
@@ -588,25 +464,6 @@ export class BladeDancer extends Player {
     }
 
     /* ---------- Box mannequin view ---------- */
-
-    protected _material(name: string, color: Color3, alpha = 1): StandardMaterial {
-        const material = new StandardMaterial(name, this._scene);
-        material.disableLighting = true;
-        material.emissiveColor = color;
-        material.alpha = alpha;
-        material.backFaceCulling = false;
-        return material;
-    }
-
-    protected _box(name: string, w: number, h: number, parent: TransformNode, color: Color3, alpha = 1): Mesh {
-        const mesh = MeshBuilder.CreateBox(this.getName() + "_" + name, { width: w, height: h, depth: 0.12 }, this._scene);
-        mesh.material = this._material(mesh.name + "Material", color, alpha);
-        mesh.isPickable = false;
-        mesh.layerMask = Game.DEFAULT_LAYER;
-        mesh.parent = parent;
-        this._parts[name] = mesh;
-        return mesh;
-    }
 
     protected _paletteColor(): Color3 {
         return BLADE_DANCER_PALETTES[this._palette] || BLADE_DANCER_PALETTES[0];
@@ -651,14 +508,8 @@ export class BladeDancer extends Player {
         this._plantMeter.setEnabled(false);
     }
 
-    public setVisible(visible: boolean): void {
-        this._viewVisible = visible;
-        this._spritePlayer.isVisible = false;
-        this._view?.setEnabled(visible);
-        if (!visible) {
-            this._rayMeshes.forEach((m) => m.isVisible = false);
-            this._plantMeter?.setEnabled(false);
-        }
+    protected _hideKitExtras(): void {
+        this._plantMeter?.setEnabled(false);
     }
 
     public setPalette(palette: number): void {
@@ -667,16 +518,11 @@ export class BladeDancer extends Player {
         }
         this._palette = palette;
         const color = this._paletteColor();
-        const tint = (name: string, c: Color3) => (this._parts[name].material as StandardMaterial).emissiveColor = c;
-        tint("torso", color);
-        tint("legBack", color.scale(0.6));
-        tint("legFront", color.scale(0.75));
-        tint("head", Color3.Lerp(color, Color3.White(), 0.5));
+        this._tint("torso", color);
+        this._tint("legBack", color.scale(0.6));
+        this._tint("legFront", color.scale(0.75));
+        this._tint("head", Color3.Lerp(color, Color3.White(), 0.5));
         (this._aura.material as StandardMaterial).emissiveColor = Color3.Lerp(color, Color3.White(), 0.6);
-    }
-
-    public getViewState() {
-        return Object.assign(super.getViewState(), { visible: this._viewVisible });
     }
 
     /* Poses the mannequin from the simulation: the state, the tick into it and the facing. */
@@ -747,28 +593,6 @@ export class BladeDancer extends Player {
         this._syncGhosts();
     }
 
-    /* Draws each of the attack's rays as a line in the player's color while its hit window is open. */
-    protected _syncRayLines(attack: Attack | null, active: boolean): void {
-        const rays = attack && active && !attack.projectile ? attack.hitCastVectors : [];
-        while (this._rayMeshes.length < rays.length) {
-            const mesh = MeshBuilder.CreateBox(this.getName() + "_Ray" + this._rayMeshes.length, { width: 1, height: 0.025, depth: 0.02 }, this._scene);
-            mesh.material = this._material(mesh.name + "Material", Color3.Lerp(PLAYER_COLORS[this._playerIndex] || PLAYER_COLORS[0], Color3.White(), 0.3), 0.85);
-            mesh.isPickable = false;
-            mesh.layerMask = Game.DEFAULT_LAYER;
-            this._rayMeshes.push(mesh);
-        }
-        this._rayMeshes.forEach((mesh, i) => {
-            mesh.isVisible = i < rays.length;
-            if (!mesh.isVisible) return;
-            const offset = this._faced(attack.hitCastOffsets[Math.min(i, attack.hitCastOffsets.length - 1)], new Vector3()).addInPlace(this._position);
-            const v = this._faced(rays[i], new Vector3());
-            const length = Math.sqrt(v.x * v.x + v.y * v.y);
-            mesh.position.set(offset.x + v.x / 2, offset.y + v.y / 2, -0.3);
-            mesh.scaling.x = length;
-            mesh.rotation.z = Math.atan2(v.y, v.x);
-        });
-    }
-
     /* The plant meter drains counterclockwise over the plant's time limit. */
     protected _syncPlantMeter(planted: boolean): void {
         this._plantMeter.setEnabled(planted);
@@ -806,10 +630,6 @@ export class BladeDancer extends Player {
     }
 
     protected _disposeKitView(): void {
-        Object.values(this._parts).forEach((mesh) => mesh.dispose(false, true));
-        this._parts = {};
-        this._rayMeshes.forEach((mesh) => mesh.dispose(false, true));
-        this._rayMeshes = [];
         this._plantMeterSegments.forEach((mesh) => mesh.dispose(false, true));
         this._plantMeterSegments = [];
         this._ghosts.forEach((ghost) => ghost.mesh.dispose(false, true));
@@ -818,6 +638,6 @@ export class BladeDancer extends Player {
         this._bladePivot?.dispose();
         this._legPivot?.dispose();
         this._plantMeter?.dispose();
-        this._view?.dispose();
+        super._disposeKitView();
     }
 }

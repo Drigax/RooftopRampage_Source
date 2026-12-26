@@ -60,6 +60,9 @@ export class Attack extends AnimationState {
     projectileSize = new Vector3(0.24, 0.05, 0.05); /* the drawn projectile's box, which is also its clash box */
     projectileHealth = 0; /* health in a clash with another projectile; 0 uses the damage */
     shrugsWeakerProjectiles = false; /* a clash with a projectile of less health leaves this one's health as it was */
+    projectileGravity = 0; /* units/s² the projectile's path drops under */
+    projectilePierces = false; /* the projectile passes through the first player it hits and flies on */
+    groundedLaunch: Vector3 | null = null; /* when set, a player hit while standing is launched along this instead */
     playersHit: Player[] = []; /* players this use has hit, each at most once; cleared when the attack starts */
 }
 
@@ -72,6 +75,8 @@ export interface Projectile {
     life: number;
     /* Health left for clashes with other projectiles; 0 or less ends the projectile. */
     health: number;
+    /* Index of the player a piercing projectile passed through, which it no longer hits; -1 for none. */
+    passed: number;
 }
 
 /* Projectiles of different players that meet during the tick just stepped clash: each loses the other's health,
@@ -703,6 +708,12 @@ export abstract class Player implements IDisposable {
         return 1;
     }
 
+    /* The hurtbox's bottom above the player's position this tick; 0 standing. A kit raises it for states that pass over
+       low attacks. */
+    protected _hurtboxBottom(): number {
+        return 0;
+    }
+
     /* Handles HIT before the shared rules, for a kit state that changes what a hit does (a counter, a partial
        invulnerability); true when the hit is consumed. */
     protected _interceptHit(hit: HitEvent): boolean {
@@ -714,7 +725,7 @@ export abstract class Player implements IDisposable {
         const position = this._faced(offset, new Vector3()).addInPlace(this._position);
         const velocity = this._faced(direction, new Vector3()).normalize().scaleInPlace(speed);
         this._projectiles.push({ position, velocity, attack: this.attackTable().indexOf(attack), life,
-            health: attack.projectileHealth || attack.damage });
+            health: attack.projectileHealth || attack.damage, passed: -1 });
     }
 
     /* The projectiles in flight, for clashes. */
@@ -1063,21 +1074,28 @@ export abstract class Player implements IDisposable {
         }
     }
 
-    /* Moves each bullet one tick. A bullet ends on the first opponent its path enters that the attack can hit, past a
-       wall, below the floor, or when its life runs out; it passes through a player who cannot be hit. */
+    /* Moves each projectile one tick, gravity first, so its previous position is always one tick of velocity back. A
+       projectile ends on the first opponent its path enters that the attack can hit, past a wall, below the floor, or
+       when its life runs out; it passes through a player who cannot be hit. A piercing one passes through the first
+       player it hits and ends on the next. */
     protected _stepProjectiles(): void {
         const table = this.attackTable();
         const min = this._game.playerMinPosition;
         const max = this._game.playerMaxPosition;
         this._projectiles = this._projectiles.filter((projectile) => {
             const attack = table[projectile.attack];
+            projectile.velocity.y -= attack.projectileGravity * Player.TICK;
             const move = projectile.velocity.scale(Player.TICK);
-            const hurtPlayer = this._firstHurtboxHit(projectile.position, move, attack);
+            const passed = projectile.passed >= 0 ? this._game.players.find((player) => player.getIndex() === projectile.passed) : undefined;
+            const hurtPlayer = this._firstHurtboxHit(projectile.position, move, attack, passed);
             if (hurtPlayer) {
                 const launchVector = new Vector3(projectile.velocity.x < 0 ? -attack.launchDirection.x : attack.launchDirection.x,
                     attack.launchDirection.y, attack.launchDirection.z);
                 this._game.reportHit(<HitEvent>{ hitPlayer: this, hurtPlayer: hurtPlayer, attack: attack, launchVector: launchVector });
-                return false;
+                if (!attack.projectilePierces || projectile.passed >= 0) {
+                    return false;
+                }
+                projectile.passed = hurtPlayer.getIndex();
             }
             projectile.position.addInPlace(move);
             projectile.life -= Player.TICK;
@@ -1087,19 +1105,19 @@ export abstract class Player implements IDisposable {
     }
 
     /* The other player whose hurtbox the segment from ORIGIN along VECTOR enters first, or null. With ATTACK, players
-       that attack cannot hit (dead, or unhittable when it does not ignore invulnerability) are skipped. */
-    protected _firstHurtboxHit(origin: Vector3, vector: Vector3, attack?: Attack): Player | null {
+       that attack cannot hit (dead, or unhittable when it does not ignore invulnerability) are skipped, and so is SKIP. */
+    protected _firstHurtboxHit(origin: Vector3, vector: Vector3, attack?: Attack, skip?: Player): Player | null {
         let closest: Player | null = null;
         let closestT = Infinity;
         for (const player of this._game.players) {
-            if (player === this || !player._initialized) {
+            if (player === this || player === skip || !player._initialized) {
                 continue;
             }
             if (attack && (player._dead || !(player._canBeHit || attack.ignoresInvulnerability))) {
                 continue;
             }
             const p = player._position;
-            const t = segmentBoxEntry(origin.x, origin.y, vector.x, vector.y, p.x - 0.25, p.y, p.x + 0.25, p.y + player._hurtboxHeight());
+            const t = segmentBoxEntry(origin.x, origin.y, vector.x, vector.y, p.x - 0.25, p.y + player._hurtboxBottom(), p.x + 0.25, p.y + player._hurtboxHeight());
             if (t !== null && t < closestT) {
                 closestT = t;
                 closest = player;
@@ -1271,6 +1289,10 @@ export abstract class Player implements IDisposable {
             }
             this._hitTimer = hit.attack.hitstun;
             this._knockbackDirection.copyFrom(hit.launchVector);
+            const grounded = hit.attack.groundedLaunch;
+            if (grounded && this._grounded) {
+                this._knockbackDirection.copyFromFloats(hit.launchVector.x < 0 ? -grounded.x : grounded.x, grounded.y, grounded.z);
+            }
             if (hit.attack.minSeparation > 0){
                 this._separateFrom = hit.hitPlayer;
                 this._separation = hit.attack.minSeparation;
@@ -1462,7 +1484,7 @@ export abstract class Player implements IDisposable {
         this._projectiles.forEach((p) => {
             w.num(p.position.x); w.num(p.position.y); w.num(p.position.z);
             w.num(p.velocity.x); w.num(p.velocity.y); w.num(p.velocity.z);
-            w.num(p.attack); w.num(p.life); w.num(p.health);
+            w.num(p.attack); w.num(p.life); w.num(p.health); w.num(p.passed);
         });
     }
 
@@ -1488,7 +1510,7 @@ export abstract class Player implements IDisposable {
         this._projectiles = [];
         for (let i = 0; i < projectiles; i++) {
             this._projectiles.push({ position: new Vector3(r.num(), r.num(), r.num()), velocity: new Vector3(r.num(), r.num(), r.num()),
-                attack: r.num(), life: r.num(), health: r.num() });
+                attack: r.num(), life: r.num(), health: r.num(), passed: r.num() });
         }
         this.onHealthChanged.notifyObservers(this._health);
         this.onAmmoChanged.notifyObservers(this.getAmmo());

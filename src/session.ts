@@ -16,12 +16,12 @@ export enum Level {
 export const CHARACTERS: { name: string, playable: boolean, testing?: boolean }[] = [
     { name: "GUNMAN", playable: true },
     { name: "BLADE DANCER", playable: true, testing: true },
-    { name: "BOWYER", playable: false }
+    { name: "BOWYER", playable: true, testing: true }
 ];
 
 /* Palettes per character, indexed by Character. The gunman's palettes are the Fighter1 and Fighter2 sprite sheets;
-   the blade dancer's are her mannequin's colors. */
-export const CHARACTER_PALETTE_COUNT: number[] = [2, 2, 1];
+   the greybox kits' are their mannequins' colors. */
+export const CHARACTER_PALETTE_COUNT: number[] = [2, 2, 2];
 
 /* Levels in level select order. */
 export const LEVELS: { name: string }[] = [{ name: "ROOFTOP" }];
