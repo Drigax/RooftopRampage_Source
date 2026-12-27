@@ -12,7 +12,7 @@ import { PLAYER_COLORS } from "./effects";
 export class Gunman extends Player {
     /* Bullets in a full gun, and the seconds of reloading that refill it. */
     public static readonly MAX_AMMO = 6;
-    public static readonly RELOAD_TIME = 1.5;
+    public static readonly RELOAD_TIME = 2;
     /* Flip kick hit rays, one per active cell, 45° apart: from straight down (0°), around the front, to 225° (behind
        the head). Written as exact components so the sweep needs no trigonometry. */
     protected static readonly FLIP_KICK_SWEEP: Vector3[] = [
@@ -33,7 +33,9 @@ export class Gunman extends Player {
     protected _wallRunFlipAnimation: AnimationState = new AnimationState();
     protected _leanBackAnimation: AnimationState = new AnimationState();
     /* Ticks into the flip-off stance after which an attack, dash or steer ends it. */
-    public static readonly FLIP_OFF_CONTROL_TICKS = 6;
+    public static readonly FLIP_OFF_CONTROL_TICKS = 12;
+    /* The flip-off lasts FLIP_OFF_TICKS, pushing off the wall the whole time. */
+    public static readonly FLIP_OFF_TICKS = 22;
     /* The lean-back dodge's invulnerable ticks and the hittable ticks rising back up after them. */
     public static readonly LEAN_INVULNERABLE_TICKS = 14;
     public static readonly LEAN_RECOVERY_TICKS = 10;
@@ -41,6 +43,7 @@ export class Gunman extends Player {
     public static readonly INVULNERABLE_FLASH = 2.5;
     protected _wallRunJumpHeld = false; /* jump was held when the wall run started and has not been released since */
     protected _flipOffTicks = 0;
+    protected _flipHeading = 0; /* the way left or right was last held in the flip-off: -1 left, 1 right, 0 neither; he faces it when the flip-off ends */
     protected _leanTicks = 0;
 
     protected _light1Attack: Attack = new Attack();
@@ -826,18 +829,18 @@ export class Gunman extends Player {
             gunman._wallRunSpeedCurrent = gunman._wallRunSpeed;
             gunman._wallRunJumpHeld = gunman._jumpInput;
         }
-        /* Invulnerable on the wall. A fresh jump press, away, or running out of speed flips off the wall; letting go of the
-           stick drops him into the fall with no push. A jump held from before the run counts only once released. */
+        /* Invulnerable on the wall. Down drops him into the fall with no push; a fresh jump press, letting go of toward the
+           wall, or running out of speed flips off it. A jump held from before the run counts only once released. */
         this._wallRunAnimation.update = () => {
             this._wallRunSpeedCurrent -= this._deltaTime * this._wallRunSpeedSlowdownRate;
             if (!this._jumpInput) {
                 this._wallRunJumpHeld = false;
             }
             const jumpPressed = this._jumpInput && !this._wallRunJumpHeld;
-            if (jumpPressed || this._isPressingAway() || this._wallRunSpeedCurrent <= 0){
-                this._changeAnimationState(this._wallRunFlipAnimation);
-            } else if (!this._isPressingForward()){
+            if (this._moveInput.y < 0){
                 this._changeAnimationState(this._fallAnimation);
+            } else if (jumpPressed || !this._isPressingForward() || this._wallRunSpeedCurrent <= 0){
+                this._changeAnimationState(this._wallRunFlipAnimation);
             }
         }
         this._wallRunAnimation.onAnimationEnd = () => {
@@ -856,7 +859,7 @@ export class Gunman extends Player {
         this._wallRunFlipAnimation.spritePlayer = this._spritePlayer;
         this._wallRunFlipAnimation.from = 51;
         this._wallRunFlipAnimation.to = 54;
-        this._wallRunFlipAnimation.speed = 50;
+        this._wallRunFlipAnimation.speed = 100;
         this._wallRunFlipAnimation.canCancelAfter = 51;
         this._wallRunFlipAnimation.loop = false;
         this._wallRunFlipAnimation.start = function ()
@@ -867,16 +870,25 @@ export class Gunman extends Player {
             gunman._canBeHit = false;
             gunman._canWallRun = true;
             gunman._flipOffTicks = 0;
+            gunman._flipHeading = 0;
             gunman._wallJumpSpeedCurrent.copyFrom(gunman._wallJumpSpeed);
             Player._playSound(Player._jumpSound);
         }
-        /* The flip-off stance stays invulnerable until it ends. From FLIP_OFF_CONTROL_TICKS in, an attack, dash or steer
-           ends it early into the fall, where the same tick's input picks the move. */
+        /* The flip-off stance stays invulnerable until it ends after FLIP_OFF_TICKS or on landing. Left or right held
+           during it picks the facing it ends in. From FLIP_OFF_CONTROL_TICKS in, an attack or dash ends it early into the
+           fall, where the same tick's input picks the move. */
         this._wallRunFlipAnimation.update = () => {
             this._wallJumpSpeedCurrent.copyFromFloats(this._wallJumpSpeedCurrent.x, this._wallJumpSpeedCurrent.y - this._deltaTime * this._wallJumpSpeedSlowdownRate, this._wallJumpSpeedCurrent.z);
             this._flipOffTicks++;
-            if (this._flipOffTicks >= Gunman.FLIP_OFF_CONTROL_TICKS && (this._lightAttackInput || this._mediumInput || this._heavyInput
-                    || this._dashInput || this._moveInput.x != 0)){
+            if (this._moveInput.x != 0) {
+                this._flipHeading = this._moveInput.x > 0 ? 1 : -1;
+            }
+            const attackOrDash = this._lightAttackInput || this._mediumInput || this._heavyInput || this._dashInput;
+            if (this._flipOffTicks >= Gunman.FLIP_OFF_TICKS || this._grounded && this._flipOffTicks > 1
+                    || this._flipOffTicks >= Gunman.FLIP_OFF_CONTROL_TICKS && attackOrDash) {
+                if (this._flipHeading !== 0) {
+                    this._flipped = this._flipHeading < 0;
+                }
                 this._changeAnimationState(this._fallAnimation);
             }
         }
@@ -929,11 +941,6 @@ export class Gunman extends Player {
         };
     }
 
-    /* Whether the stick points away from the way the gunman faces. */
-    protected _isPressingAway(): boolean {
-        return this._flipped ? this._moveInput.x > 0 : this._moveInput.x < 0;
-    }
-
     protected _resetKit(): void {
         this._setAmmo(Gunman.MAX_AMMO);
         this._reloadProgress = 0;
@@ -941,15 +948,20 @@ export class Gunman extends Player {
 
     /* A dash cancels the reload; nothing else leaves it until it completes. */
     protected _kitPreemptTransition(): boolean {
-        /* Down + heavy at any point in the standing shot, held or tapped, queues a cancel into the crouched shot in
-           _pendingShot (free once the draw has used it); the cancel happens once the bullet is out, the gun already drawn. */
-        if (this._currentAnimation === this._shootGunAttack) {
-            const crouch = this.attackTable().indexOf(this._crouchShootGunAttack);
-            if (this._heavyInput && this._moveInput.y < 0) {
-                this._pendingShot = crouch;
+        /* Down + heavy at any point in the standing shot, held or tapped, queues a cancel into the crouched shot, and heavy
+           with the stick level in the crouched shot one into the standing shot, in _pendingShot (free once the draw has
+           used it); the cancel happens once the bullet is out, the gun already drawn. */
+        const shooting = this._currentAnimation === this._shootGunAttack ? this._shootGunAttack
+            : this._currentAnimation === this._crouchShootGunAttack ? this._crouchShootGunAttack : null;
+        if (shooting) {
+            const crouching = shooting === this._crouchShootGunAttack;
+            const next = crouching ? this._shootGunAttack : this._crouchShootGunAttack;
+            const nextIndex = this.attackTable().indexOf(next);
+            if (this._heavyInput && (crouching ? this._moveInput.y === 0 : this._moveInput.y < 0)) {
+                this._pendingShot = nextIndex;
             }
-            if (this._pendingShot === crouch && this._animFrame >= this._shootGunAttack.recoveryFrame && this._ammoCount > 0) {
-                this._changeAnimationState(this._crouchShootGunAttack);
+            if (this._pendingShot === nextIndex && this._animFrame >= shooting.recoveryFrame && this._ammoCount > 0) {
+                this._changeAnimationState(next);
                 return true;
             }
         }
@@ -1076,6 +1088,10 @@ export class Gunman extends Player {
     }
 
     protected _syncKitView(): void {
+        /* In the flip-off the sprite faces the heading picked so far, the facing it will end in. */
+        if (this._currentAnimation === this._wallRunFlipAnimation && this._flipHeading !== 0) {
+            this._spritePlayer.invertU = this._flipHeading < 0;
+        }
         this._syncReloadMeter();
         this._syncInvulnerableFlash();
     }
@@ -1102,7 +1118,7 @@ export class Gunman extends Player {
     protected _kitViewState(): object {
         return { ammo: this._ammoCount, reloadProgress: this._reloadProgress, reloading: this._currentAnimation === this._reloadAnimation,
             canBeHit: this._canBeHit, wallRunning: this._currentAnimation === this._wallRunAnimation,
-            flippingOff: this._currentAnimation === this._wallRunFlipAnimation, leaning: this._currentAnimation === this._leanBackAnimation };
+            flippingOff: this._currentAnimation === this._wallRunFlipAnimation, facingLeft: this._flipped, leaning: this._currentAnimation === this._leanBackAnimation };
     }
 
     protected _simBools(): string[] {
@@ -1115,7 +1131,7 @@ export class Gunman extends Player {
         return ["_hitTimer", "_ammoCount", "_health", "_dieTimerCurrent", "_stocks", "_separation",
         "_jumpSpeedCurrent", "_dashTimerElapsed", "_dashCooldownTimerElapsed", "_dashDirection", "_wallRunSpeedCurrent",
         "_wallJumpTimerElapsed", "_jumpTimerElapsed", "_pendingShot", "_reloadProgress", "_animFrame", "_animFrom", "_animTo", "_animDirection", "_animDelay", "_animTime",
-        "_flipOffTicks", "_leanTicks"];
+        "_flipOffTicks", "_leanTicks", "_flipHeading"];
     }
     protected _simVectors(): string[] {
         return ["_position", "_velocity", "_knockbackDirection", "_moveInput", "_wallJumpSpeedCurrent",

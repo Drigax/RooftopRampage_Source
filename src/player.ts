@@ -326,7 +326,7 @@ export abstract class Player implements IDisposable {
     protected _wallJumpSpeedCurrent: Vector3 = new Vector3(0, 0, 0);
     protected _wallJumpTimer: number = 0.33;
     protected _wallJumpTimerElapsed: number = 0;
-    protected _wallJumpSpeedSlowdownRate: number = 50;
+    protected _wallJumpSpeedSlowdownRate: number = 25;
 
     /* Animation variables */
     protected _spritePlayer: Sprite;
@@ -1550,7 +1550,7 @@ export abstract class Player implements IDisposable {
             armored: this.hasSuperArmor(), tint: [s.color.r, s.color.g, s.color.b],
             knockback: { x: this._knockbackDirection.x, y: this._knockbackDirection.y },
             projectiles: this._projectiles.map((p) => ({ x: p.position.x, y: p.position.y })), palette: this._palette, sheet: s.manager.name,
-            managerSprites: s.manager.sprites.length, managerSpriteVisible: s.manager.sprites.indexOf(s) >= 0, size: s.width + "x" + s.height, ...this._kitViewState() };
+            spriteMirrored: s.invertU, managerSprites: s.manager.sprites.length, managerSpriteVisible: s.manager.sprites.indexOf(s) >= 0, size: s.width + "x" + s.height, ...this._kitViewState() };
     }
 
     /* Shows or hides the player's sprite. Presentation only. */

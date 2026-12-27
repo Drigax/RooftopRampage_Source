@@ -29,8 +29,10 @@
  *   - the lean-back dodge (grounded down + dash): 24 ticks in place, invulnerable for the first 14; a jab 6 ticks in
  *     misses and one 18 ticks in lands.
  *   - the wall run: invulnerable on the wall; a jump held from before the run does not flip; running out of speed,
- *     away, or a fresh jump press flips off, invulnerable; letting go of the stick drops into the fall, hittable; light
- *     in the flip-off's first ticks is ignored, and from its 6th tick ends it in the jump kick.
+ *     away, letting go of the stick, or a fresh jump press flips off, invulnerable; down drops into the fall, hittable;
+ *     light in the flip-off's first ticks is ignored, and from its 12th tick ends it in the jump kick; left alone, the
+ *     flip-off lasts 22 ticks and carries him about 2.2 units off the wall; left or right held in it picks the facing it
+ *     ends in without ending it early, and with neither he keeps his facing.
  *   - the invulnerability flash: during a lean-back dodge and a dash the sprite alternates brightened and plain frames.
  *   - the blade dancer (player 1 picks her in character select, against a gunman): her kit and mannequin are built; jab,
  *     jab, front kick deal 1700; the blade weave pressed on time is a true combo (neutral path 3100, down path 2800) and
@@ -331,18 +333,28 @@ function bowyerInPage() {
         startBattle(-3, 5);
         const fx = views()[0].simX;
         const fy = views()[0].simY;
-        const flip = run(45, (t) => t < 3 ? tap(HEAVY, 127) : idle);
+        const flip = run(55, (t) => t < 3 ? tap(HEAVY, 127) : idle);
         const flipped = flip.filter((e) => e.a.move === "flip");
         out.flip = { ticks: flipped.length, distance: flip[flip.length - 1].a.simX - fx, peak: Math.max(...flip.map((e) => e.a.simY)) - fy,
             bottom: Math.min(...flipped.map((e) => e.a.hurtboxBottom)), landed: flip.some((e) => e.a.move === "flipLand") };
     }
     /* The axe kick from the flip lands on a standing player 2, who bounces up. */
     {
-        startBattle(-3, -2.2);
+        startBattle(-3, -0.8);
         const log = run(60, (t) => t < 3 ? tap(HEAVY, 127) : t === 10 ? tap(LIGHT) : idle);
+        const kicked = log.filter((e) => e.a.move === "axeKick");
         const hit = log.findIndex((e, i) => i > 0 && e.h[1] < log[i - 1].h[1]);
         out.axe = { p2Damage: damage(log)[1], bounced: hit >= 0 && Math.max(...log.slice(hit).map((e) => e.b.simY)) - log[hit].b.simY > 0.3,
-            landed: log.some((e) => e.a.move === "axeLand") };
+            landed: log.some((e) => e.a.move === "axeLand"),
+            drop: kicked.length > 6 ? { x: kicked[6].a.simX - kicked[5].a.simX, y: kicked[6].a.simY - kicked[5].a.simY } : null };
+    }
+    /* Down + light in the air is the same axe kick: a jump, then down + light over a standing player 2. */
+    {
+        startBattle(-3, -1.2);
+        const log = run(70, (t) => t < 12 ? tap(JUMP) : t >= 14 && t < 17 ? tap(LIGHT, -127) : idle);
+        const kicked = log.filter((e) => e.a.move === "axeKick");
+        out.airAxe = { p2Damage: damage(log)[1], kicked: kicked.length, landed: log.some((e) => e.a.move === "axeLand"),
+            drop: kicked.length > 6 ? { x: kicked[6].a.simX - kicked[5].a.simX, y: kicked[6].a.simY - kicked[5].a.simY } : null };
     }
     /* The wall kick: a jump toward the left wall, facing it, and one with her back to it. */
     const wallKick = (approach) => {
@@ -350,11 +362,18 @@ function bowyerInPage() {
         for (let i = 0; i < 3; i++) debug.stepSim([{ x: -127, y: 0, buttons: 0 }, idle]);
         const log = run(60, approach);
         const at = log.findIndex((e) => e.a.move === "wallKick");
-        return { at, away: at >= 0 && at + 12 < log.length ? log[at + 12].a.simX - log[at].a.simX : null, landed: log.some((e) => e.a.move === "flipLand") };
+        return { at, away: at >= 0 && at + 12 < log.length ? log[at + 12].a.simX - log[at].a.simX : null,
+            rise: at >= 0 ? Math.max(...log.slice(at).map((e) => e.a.simY)) - log[at].a.simY : null, landed: log.some((e) => e.a.move === "flipLand"),
+            cueBefore: at > 0 ? log[at - 1].a.wallKickReady : log.some((e) => e.a.wallKickReady), cueAfter: at >= 0 && log.slice(at + 1).some((e) => e.a.wallKickReady) };
     };
+    const toWall = (buttons = 0) => ({ x: -127, y: 0, buttons });
     out.wallKick = {
-        facing: wallKick((t) => ({ x: -127, y: 0, buttons: t < 12 ? JUMP : 0 })),
-        backward: wallKick((t) => t < 6 ? { x: 127, y: 0, buttons: 0 } : t < 18 ? tap(JUMP) : { x: -127, y: 0, buttons: 0 })
+        facing: wallKick((t) => toWall(t < 10 || (t >= 18 && t < 21) ? JUMP : 0)),
+        backward: wallKick((t) => t < 6 ? { x: 127, y: 0, buttons: 0 } : t < 18 ? tap(JUMP) : toWall(t >= 26 && t < 29 ? JUMP : 0)),
+        neutral: wallKick((t) => t < 10 || (t >= 18 && t < 21) ? tap(JUMP) : idle),
+        noPress: wallKick((t) => toWall(t < 10 ? JUMP : 0)),
+        fromFlip: wallKick((t) => t < 3 ? tap(HEAVY, 127) : t >= 12 && t < 15 ? tap(JUMP) : idle),
+        fromFlipHeavy: wallKick((t) => t < 3 ? tap(HEAVY, 127) : t >= 12 && t < 15 ? tap(HEAVY) : idle)
     };
     /* Drawing in the air falls at half the engine's speed. */
     {
@@ -557,6 +576,22 @@ function movesInPage() {
             else if (firstTap >= 0 && ammo() === tapStart - 2) secondTap = t;
         }
         out.shotCancelTap = { tapped, first: firstTap, second: secondTap, gap: secondTap - firstTap };
+        /* The crouched shot cancelled into the standing shot: down + heavy, then a level heavy tap before its bullet is out. */
+        startBattle();
+        debug.placePlayer(0, -3);
+        debug.placePlayer(1, 3);
+        for (let i = 0; i < 60; i++) debug.stepSim([idle, idle]);
+        const standStart = ammo();
+        let standTapped = -1, standFirst = -1, standSecond = -1;
+        for (let t = 0; t < 120 && standSecond < 0; t++) {
+            const v = debug.getPlayerViews()[0];
+            const tapNow = standTapped < 0 && t > 3 && v.simFrame === 189;
+            if (tapNow) standTapped = t;
+            debug.stepSim([t < 3 ? { x: 0, y: -127, buttons: HEAVY } : tapNow ? { x: 0, y: 0, buttons: HEAVY } : idle, idle]);
+            if (standFirst < 0 && ammo() === standStart - 1) standFirst = t;
+            else if (standFirst >= 0 && ammo() === standStart - 2) standSecond = t;
+        }
+        out.crouchCancel = { tapped: standTapped, first: standFirst, second: standSecond, gap: standSecond - standFirst };
     }
     /* Ammo and reload: player 2 stands 6 units away. */
     {
@@ -585,7 +620,9 @@ function movesInPage() {
         out.reloadSnapshot = debug.saveSim();
         press(HEAVY, 4);
         reload.reloadingOnResume = view().reloading;
-        press(0, 120);
+        let refillTicks = 0;
+        while (refillTicks < 200 && view().ammo < 6) { debug.stepSim([idle, idle]); refillTicks++; }
+        reload.secondsTotal = reload.progressAfterWait + (4 + refillTicks) / 60;
         reload.ammoAfterReload = view().ammo;
         reload.progressAfterReload = view().reloadProgress;
         out.reload = reload;
@@ -639,7 +676,7 @@ function movesInPage() {
             debug.stepSim([input, idle]);
             const v = debug.getPlayerViews()[0];
             if (runStart < 0 && v.wallRunning) runStart = t;
-            log.push({ s: v.wallRunning ? "run" : v.flippingOff ? "flip" : "other", hit: v.canBeHit, cell: v.simFrame });
+            log.push({ s: v.wallRunning ? "run" : v.flippingOff ? "flip" : "other", hit: v.canBeHit, cell: v.simFrame, x: v.simX, left: v.facingLeft });
         }
         const states = log.map((e) => e.s);
         const firstFlip = states.indexOf("flip");
@@ -649,7 +686,8 @@ function movesInPage() {
             hittableOnWall: log.filter((e) => e.s !== "other" && e.hit).length,
             afterRun: afterRun >= 0 ? log[afterRun] : null,
             afterFlip: firstFlip >= 0 ? log.slice(firstFlip).find((e) => e.s !== "flip") || null : null,
-            flipLasted: firstFlip >= 0 ? log.slice(firstFlip).findIndex((e) => e.s !== "flip") : -1
+            flipLasted: firstFlip >= 0 ? log.slice(firstFlip).findIndex((e) => e.s !== "flip") : -1,
+            flipDistance: firstFlip > 0 ? Math.abs((log.slice(firstFlip).find((e) => e.s !== "flip") || log[log.length - 1]).x - log[firstFlip - 1].x) : null
         };
     };
     out.wallRun = {
@@ -658,7 +696,10 @@ function movesInPage() {
         away: wallRun((i) => i >= 5 ? { x: 127, y: 0, buttons: 0 } : null),
         jump: wallRun((i) => i >= 5 && i < 7 ? { x: -127, y: 0, buttons: 0 } : i >= 7 ? { x: -127, y: 0, buttons: JUMP } : null),
         awayEarlyLight: wallRun((i) => i === 5 ? { x: 127, y: 0, buttons: 0 } : i > 5 && i < 9 ? { x: 0, y: 0, buttons: LIGHT } : i >= 5 ? idle : null),
-        awayLateLight: wallRun((i) => i === 5 ? { x: 127, y: 0, buttons: 0 } : i >= 13 && i < 16 ? { x: 0, y: 0, buttons: LIGHT } : i >= 5 ? idle : null)
+        down: wallRun((i) => i >= 5 ? { x: -127, y: -127, buttons: 0 } : null),
+        headingRight: wallRun((i) => i >= 5 && i < 10 ? idle : i >= 10 && i < 24 ? { x: 127, y: 0, buttons: 0 } : i >= 5 ? idle : null),
+        headingLeft: wallRun((i) => i >= 5 && i < 10 ? idle : i >= 10 && i < 24 ? { x: -127, y: 0, buttons: 0 } : i >= 5 ? idle : null),
+        awayLateLight: wallRun((i) => i === 5 ? { x: 127, y: 0, buttons: 0 } : i >= 19 && i < 22 ? { x: 0, y: 0, buttons: LIGHT } : i >= 5 ? idle : null)
     };
     play("medium, jabbed", { x: 0, y: 0, buttons: MEDIUM }, { p2Input: { x: 0, y: 0, buttons: LIGHT }, p2At: 0 });
     return out;
@@ -689,7 +730,9 @@ async function reloadPanelInPage(frames) {
         if (maxX < 0) continue;
         result.found = true;
         result.box = { minX, maxX, minY, maxY };
-        const dark = (x, y) => { const i = (y * c.width + x) * 4; return d[i] < 50 && d[i + 1] < 50 && d[i + 2] < 50; };
+        /* Near-black only: a letter's anti-aliased edge blends with the bar behind it, dark over the empty bar and light over
+           the fill, so counting the blends would make the total follow the fill as it sweeps under the word. */
+        const dark = (x, y) => { const i = (y * c.width + x) * 4; return d[i] < 20 && d[i + 1] < 20 && d[i + 2] < 20; };
         let above = 0, letters = 0;
         for (let x = minX; x <= maxX; x++) {
             for (let y = minY - 14; y < minY - 2; y++) if (dark(x, y)) above++;
@@ -730,6 +773,30 @@ const groundedShot = (from, to) => [...range(251, 255), ...range(from, to), ...r
         await page.goto(url, { waitUntil: "load" });
         await page.waitForTimeout(8000);
         const r = await page.evaluate(movesInPage);
+        /* The flip-off's sprite faces the heading picked in it: a wall run on the left wall, let go, then right held. */
+        const flipSprite = await page.evaluate(() => new Promise((resolve) => {
+            const debug = window.rooftopRampage.debug;
+            const idle = { x: 0, y: 0, buttons: 0 };
+            debug.setSimPaused(true);
+            debug.beginSession(2, 7);
+            for (let i = 0; i < 400 && debug.getPhase() !== "Battle"; i++) debug.stepSim([{ x: 0, y: 0, buttons: i % 10 === 5 ? 64 : 0 }, { x: 0, y: 0, buttons: i % 10 === 5 ? 64 : 0 }]);
+            for (let i = 0; i < 240; i++) debug.stepSim([idle, idle]);
+            debug.placePlayer(0, -100);
+            debug.placePlayer(1, 3);
+            for (let i = 0; i < 30; i++) debug.stepSim([idle, idle]);
+            for (let i = 0; i < 3; i++) debug.stepSim([{ x: -127, y: 0, buttons: 0 }, idle]);
+            for (let i = 0; i < 8; i++) debug.stepSim([{ x: -127, y: 0, buttons: 1 }, idle]);
+            debug.stepSim([idle, idle]);
+            for (let i = 0; i < 4; i++) debug.stepSim([{ x: 127, y: 0, buttons: 0 }, idle]);
+            /* The simulation stays paused, as the gunman cases leave it for the checks after them. */
+            requestAnimationFrame(() => requestAnimationFrame(() => {
+                const v = debug.getPlayerViews()[0];
+                resolve({ flippingOff: v.flippingOff, facingLeft: v.facingLeft, spriteMirrored: v.spriteMirrored });
+            }));
+        }));
+        console.log(`flip-off sprite: ${JSON.stringify(flipSprite)}`);
+        check(flipSprite.flippingOff && flipSprite.facingLeft && !flipSprite.spriteMirrored,
+            `flip-off sprite: expected right held in the flip-off to draw the sprite facing right while he still faces the wall, got ${JSON.stringify(flipSprite)}`);
         check(r.phases.every((phase) => phase === "Battle"), `a session did not reach a game (phases ${r.phases.join(", ")})`);
         const expected = {
             "light": { start: [79] },
@@ -862,8 +929,12 @@ const groundedShot = (from, to) => [...range(251, 255), ...range(from, to), ...r
         console.log(`ammo and reload: ${JSON.stringify(rl)}`);
         check(rl.ammoStart === 6 && rl.ammoAfterSix === 0, `ammo: expected 6 bullets, empty after six shots, got ${JSON.stringify(rl)}`);
         check(rl.reloadingOnSeventh && rl.ammoOnSeventh === 0, `reload: expected the seventh press to reload, got ${JSON.stringify(rl)}`);
-        check(!rl.reloadingAfterDash && rl.progressAtDash > 0.5 && rl.progressAfterWait >= rl.progressAtDash && rl.progressAfterWait < 1.5,
+        check(!rl.reloadingAfterDash && rl.progressAtDash > 0.5 && rl.progressAfterWait >= rl.progressAtDash && rl.progressAfterWait < 2,
             `reload: expected a dash to cancel the reload and keep its progress, got ${JSON.stringify(rl)}`);
+        check(Math.abs(rl.secondsTotal - 2) < 0.04, `reload: expected 2 s of reloading in all, got ${JSON.stringify(rl)}`);
+        console.log(`crouch shot cancel: ${JSON.stringify(r.crouchCancel)}`);
+        check(r.crouchCancel.tapped >= 0 && r.crouchCancel.tapped < r.crouchCancel.first && r.crouchCancel.second > r.crouchCancel.first && r.crouchCancel.gap < 20,
+            `crouch shot cancel: expected a level heavy tap in the crouched shot to queue a cancel into the standing shot, got ${JSON.stringify(r.crouchCancel)}`);
         check(rl.reloadingOnResume && rl.ammoAfterReload === 6 && rl.progressAfterReload === 0,
             `reload: expected another press to resume the reload and refill six bullets, got ${JSON.stringify(rl)}`);
         if (r.reloadSnapshot) {
@@ -904,15 +975,22 @@ const groundedShot = (from, to) => [...range(251, 255), ...range(from, to), ...r
         console.log(`wall run: ${JSON.stringify(wr)}`);
         check(wr.hold.runStart >= 0 && wr.hold.runTicks > 20 && wr.hold.hittableOnWall === 0 && wr.hold.flipTicks > 0 && wr.hold.afterFlip && wr.hold.afterFlip.hit,
             `wall run: expected a long invulnerable run (a jump held from before does not flip), an invulnerable flip-off when speed runs out, and a hittable fall after, got ${JSON.stringify(wr.hold)}`);
-        check(wr.release.afterRun && wr.release.afterRun.s === "other" && wr.release.afterRun.hit && wr.release.flipTicks === 0,
-            `wall run: expected letting go of the stick to drop into the fall with no flip, got ${JSON.stringify(wr.release)}`);
+        check(wr.release.afterRun && wr.release.afterRun.s === "flip" && !wr.release.afterRun.hit,
+            `wall run: expected letting go of the stick to flip off the wall, got ${JSON.stringify(wr.release)}`);
+        check(wr.down.afterRun && wr.down.afterRun.s === "other" && wr.down.afterRun.hit && wr.down.flipTicks === 0,
+            `wall run: expected down to drop into the fall with no flip, got ${JSON.stringify(wr.down)}`);
+        check(wr.release.flipLasted === 22 && wr.release.afterFlip.left && wr.headingRight.flipLasted === 22 && !wr.headingRight.afterFlip.left
+            && wr.headingLeft.flipLasted === 22 && wr.headingLeft.afterFlip.left,
+            `flip-off heading: expected left or right held in the flip-off to pick the facing it ends in without ending it early, and no input to keep his facing, got ${JSON.stringify({ none: wr.release, right: wr.headingRight, left: wr.headingLeft })}`);
         check(wr.away.afterRun && wr.away.afterRun.s === "flip" && !wr.away.afterRun.hit,
             `wall run: expected away to flip off the wall, invulnerable, got ${JSON.stringify(wr.away)}`);
         check(wr.jump.afterRun && wr.jump.afterRun.s === "flip" && wr.jump.runTicks <= 9,
             `wall run: expected a fresh jump press to flip off the wall, got ${JSON.stringify(wr.jump)}`);
-        check(wr.awayEarlyLight.flipLasted > 8 && wr.awayLateLight.flipLasted > 0 && wr.awayLateLight.flipLasted < wr.awayEarlyLight.flipLasted
+        check(wr.awayEarlyLight.flipLasted === 22 && Math.abs(wr.awayEarlyLight.flipDistance - 2.2) < 0.15,
+            `flip-off: expected 22 ticks and about 2.2 units off the wall when left alone, got ${JSON.stringify(wr.awayEarlyLight)}`);
+        check(wr.awayEarlyLight.flipLasted > 8 && wr.awayLateLight.flipLasted > 11 && wr.awayLateLight.flipLasted < wr.awayEarlyLight.flipLasted
             && wr.awayLateLight.afterFlip.cell >= 49 && wr.awayLateLight.afterFlip.cell <= 57,
-            `wall run: expected light in the flip-off's first ticks to be ignored and light from its 6th tick to end it in the jump kick, got ${JSON.stringify({ early: wr.awayEarlyLight, late: wr.awayLateLight })}`);
+            `wall run: expected light in the flip-off's first ticks to be ignored and light from its 12th tick to end it in the jump kick, got ${JSON.stringify({ early: wr.awayEarlyLight, late: wr.awayLateLight })}`);
         const spin = r.moves["air medium"], kick = r.moves["air light"];
         check(Math.abs(spin.rise - kick.rise) < 0.01, `air medium: expected the spin kick to rise as the air light kick does (${kick.rise.toFixed(2)}), got ${spin.rise.toFixed(2)}`);
         const plain = r.moves["medium, jabbed"];
@@ -988,6 +1066,15 @@ const groundedShot = (from, to) => [...range(251, 255), ...range(from, to), ...r
             requestAnimationFrame(() => requestAnimationFrame(() => resolve(debug.getPlayerViews()[0])));
         }));
         await page.screenshot({ path: path.join(shotDir, "bowyer.png") });
+        const cueView = await page.evaluate(() => new Promise((resolve) => {
+            const debug = window.rooftopRampage.debug;
+            debug.placePlayer(0, -100);
+            for (let i = 0; i < 40; i++) debug.stepSim([{ x: 0, y: 0, buttons: 0 }, { x: 0, y: 0, buttons: 0 }]);
+            for (let i = 0; i < 14; i++) debug.stepSim([{ x: 0, y: 0, buttons: 1 }, { x: 0, y: 0, buttons: 0 }]);
+            requestAnimationFrame(() => requestAnimationFrame(() => resolve(debug.getPlayerViews()[0])));
+        }));
+        await page.screenshot({ path: path.join(shotDir, "bowyer-wall-kick-cue.png") });
+        check(cueView.wallKickReady && !cueView.grounded, `wall kick cue: expected the cue in the air beside the left wall, got ${JSON.stringify({ ready: cueView.wallKickReady, grounded: cueView.grounded })}`);
         await page.evaluate(() => window.rooftopRampage.debug.setSimPaused(false));
         check(bw.kit.p1 === "bowyer" && bw.kit.p2 === "gunman" && bwView.visible && bwView.move === "draw",
             `bowyer: expected player 1 built as a visible bowyer, drawn mid-draw, against a gunman, got ${JSON.stringify({ kit: bw.kit, visible: bwView.visible, move: bwView.move })}`);
@@ -1005,12 +1092,15 @@ const groundedShot = (from, to) => [...range(251, 255), ...range(from, to), ...r
             `slide: expected a 0.45 hurtbox, 600 damage and about 3 units, got ${JSON.stringify(bw.slide)}`);
         check(bw.backdash.distance > 1.9 && bw.backdash.distance < 2.1 && bw.backdash.hittable,
             `backdash: expected a hittable hop of about 2 units back, got ${JSON.stringify(bw.backdash)}`);
-        check(bw.flip.ticks === 30 && bw.flip.distance > 1.4 && bw.flip.distance < 1.6 && Math.abs(bw.flip.peak - 2.4) < 0.01 && bw.flip.bottom === 0.4 && bw.flip.landed,
-            `front flip: expected 30 ticks in the flip stance (hurtbox from 0.4 up), 1.5 units forward, about 2.4 up, then the landing, got ${JSON.stringify(bw.flip)}`);
-        check(bw.axe.p2Damage === 1300 && bw.axe.bounced && bw.axe.landed,
-            `axe kick: expected 1300 on a standing player 2, who bounces up, then the landing, got ${JSON.stringify(bw.axe)}`);
-        check(bw.wallKick.facing.at >= 0 && bw.wallKick.facing.away > 1 && bw.wallKick.backward.at >= 0 && bw.wallKick.backward.away > 1,
-            `wall kick: expected a kick far off the wall facing it or with her back to it, got ${JSON.stringify(bw.wallKick)}`);
+        check(bw.flip.ticks === 39 && bw.flip.distance > 2.9 && bw.flip.distance < 3.1 && Math.abs(bw.flip.peak - 2.4) < 0.01 && bw.flip.bottom === 0.4 && bw.flip.landed,
+            `front flip: expected 39 ticks in the flip stance (hurtbox from 0.4 up), 3 units forward, about 2.4 up, then the landing, got ${JSON.stringify(bw.flip)}`);
+        check(bw.axe.p2Damage === 1300 && bw.axe.bounced && bw.axe.landed && bw.axe.drop && Math.abs(bw.axe.drop.x - 0.2) < 0.001 && Math.abs(bw.axe.drop.y + 0.2) < 0.001,
+            `axe kick: expected a diagonal drop of 0.2 forward and 0.2 down a tick, 1300 on a standing player 2, who bounces up, then the landing, got ${JSON.stringify(bw.axe)}`);
+        check(bw.airAxe.kicked > 0 && bw.airAxe.p2Damage === 1300 && bw.airAxe.landed && bw.airAxe.drop && Math.abs(bw.airAxe.drop.x - 0.2) < 0.001 && Math.abs(bw.airAxe.drop.y + 0.2) < 0.001,
+            `air axe kick: expected down + light in the air to drop diagonally as the axe kick, hit player 2 for 1300 and land, got ${JSON.stringify(bw.airAxe)}`);
+        check([bw.wallKick.facing, bw.wallKick.backward, bw.wallKick.neutral, bw.wallKick.fromFlip, bw.wallKick.fromFlipHeavy].every((k) => k.at >= 0 && Math.abs(k.away - 0.4) < 0.001 && k.rise > 0.9) && bw.wallKick.noPress.at < 0
+            && [bw.wallKick.facing, bw.wallKick.backward, bw.wallKick.neutral, bw.wallKick.fromFlip, bw.wallKick.fromFlipHeavy, bw.wallKick.noPress].every((k) => k.cueBefore && !k.cueAfter),
+            `wall kick: expected a kick on a fresh jump press near a wall with or without holding toward it, or jump or heavy out of the front flip, 0.4 units off the wall in 12 ticks, rising over 0.9, with the cue shown until the kick and not after, got ${JSON.stringify(bw.wallKick)}`);
         check(bw.airDraw.fall !== null && Math.abs(bw.airDraw.fall - 2.5) < 0.01, `air draw: expected a fall of 2.5 units/s while drawing in the air, got ${JSON.stringify(bw.airDraw)}`);
         check(bw.drawFacing.walkedBack > 0.3 && bw.drawFacing.dash >= 0 && bw.drawFacing.dashedBack > 1 && bw.drawFacing.redrawn
             && bw.drawFacing.facedRightThroughout && bw.drawFacing.levelAtRelease === 3,

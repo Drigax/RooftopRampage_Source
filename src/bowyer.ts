@@ -6,6 +6,7 @@ import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { Game } from "./game";
 import { Player, Attack, AnimationState, InputButton } from "./player";
 import { GreyboxPlayer } from "./greybox";
+import { PLAYER_COLORS } from "./effects";
 
 /* How the mannequin draws a move: what strikes (the bow, a leg, or the bow drawn to shoot), and whether she crouches. */
 interface Look {
@@ -52,16 +53,17 @@ export class Bowyer extends GreyboxPlayer<Look> {
     public static readonly SLIDE_SPEED = 14.4;
     public static readonly SLIDE_TICKS = 24;
     /* The front flip travels FLIP_DISTANCE forward and FLIP_HEIGHT up at the top over FLIP_TICKS, back to its start height. */
-    public static readonly FLIP_DISTANCE = 1.5;
+    public static readonly FLIP_DISTANCE = 3;
     public static readonly FLIP_HEIGHT = 2.4;
-    public static readonly FLIP_TICKS = 30;
+    public static readonly FLIP_TICKS = 39;
     public static readonly FLIP_LANDING = 6;
     /* Hurtbox bottom in the flip stance, clear of low rays. */
     public static readonly FLIP_HURTBOX_BOTTOM = 0.4;
-    public static readonly AXE_SPEED = 9;
+    /* The axe kick drops forward and down at AXE_SPEED on each axis. */
+    public static readonly AXE_SPEED = 12;
     public static readonly AXE_LANDING = 14;
     /* The wall kick leaves at WALL_KICK, its rise falling off at WALL_KICK_FALLOFF units/s², down to the engine's fall speed. */
-    public static readonly WALL_KICK = new Vector3(9, 3, 0);
+    public static readonly WALL_KICK = new Vector3(2, 5, 0);
     public static readonly WALL_KICK_FALLOFF = 12;
     public static readonly FALL_SPEED = 5;
     public static readonly SLIDE_HURTBOX = 0.45;
@@ -85,6 +87,7 @@ export class Bowyer extends GreyboxPlayer<Look> {
     protected _wallKickAnimation = new AnimationState();
     protected _axeLandAnimation = new AnimationState();
     protected _levels: ArrowLevel[] = [];
+    protected _kickCue: TransformNode;
 
     /* Simulation state of the kit. */
     protected _smackQueued = false; /* a light press in smack 1's window, for smack 2 */
@@ -160,7 +163,8 @@ export class Bowyer extends GreyboxPlayer<Look> {
         /* The axe kick hangs for its startup, then drops heel-first until it lands. */
         this._axeKick.doesMovement = true;
         this._axeKick.doMovement = () => {
-            this._velocity.copyFromFloats(0, this._animFrame >= this._axeKick.activeFrame ? -Bowyer.AXE_SPEED : 0, 0);
+            const speed = this._animFrame >= this._axeKick.activeFrame ? Bowyer.AXE_SPEED : 0;
+            this._velocity.copyFromFloats(this._flipped ? -speed : speed, -speed, 0);
             this._position.addInPlace(this._velocity.scale(this._deltaTime));
         };
         this._axeKick.update = () => {
@@ -384,7 +388,9 @@ export class Bowyer extends GreyboxPlayer<Look> {
             return true;
         }
         if (state === this._flipAnimation || state === this._wallKickAnimation) {
-            if (this._pressed(InputButton.Light)) {
+            if (!this._grounded && this._tryWallKick(true)) {
+                return true;
+            } else if (this._pressed(InputButton.Light)) {
                 this._changeAnimationState(this._axeKick);
             } else if (this._pressed(InputButton.Medium) && !this._flipShotUsed) {
                 this._fireFlipShot();
@@ -394,15 +400,39 @@ export class Bowyer extends GreyboxPlayer<Look> {
         return false;
     }
 
+    /* Kicks off the wall on a jump press while touching a wall and holding toward it, once per airtime per wall. */
+    /* The wall within kicking reach that she has not kicked off this airtime: -1 left, 1 right, 0 none. Reads no input. */
+    protected _kickableWall(): number {
+        const reach = this._wallRaycastOffset.x + this._wallRaycastLength;
+        const wall = this._position.x - this._game.playerMinPosition.x <= reach ? -1 : this._game.playerMaxPosition.x - this._position.x <= reach ? 1 : 0;
+        return wall === this._lastKickWall ? 0 : wall;
+    }
+
+    /* The wall a kick press would kick off now, for the cue: -1 left, 1 right, 0 none. Reads no input. */
+    protected _wallKickReady(): number {
+        const state = this._currentAnimation;
+        if (this._grounded || this._dead || state === this._hitAnimation) return 0;
+        if (!(state === this._flipAnimation || state === this._wallKickAnimation || this._canTransition && this._canWallRun)) return 0;
+        return this._kickableWall();
+    }
+
+    /* Kicks off a wall in reach on a jump press, or a heavy press too when FLIPPING, once per airtime per wall. */
+    protected _tryWallKick(flipping: boolean): boolean {
+        const pressed = this._pressed(InputButton.Jump) || flipping && this._pressed(InputButton.Heavy);
+        const wall = this._kickableWall();
+        if (!pressed || wall === 0) return false;
+        this._lastKickWall = wall;
+        this._changeAnimationState(this._wallKickAnimation);
+        return true;
+    }
+
     protected _kitTransition(): boolean {
         const y = this._stickY();
         const air = !this._grounded;
-        const wall = this._wallHeld();
-        if (air && this._canWallRun && wall !== 0 && wall !== this._lastKickWall) {
-            this._lastKickWall = wall;
-            this._changeAnimationState(this._wallKickAnimation);
+        if (air && this._canWallRun && this._tryWallKick(false)) {
+            return true;
         } else if (this._lightAttackInput) {
-            this._changeAnimationState(air ? this._airSmack : y > 0 ? this._uppercut : y < 0 ? this._sweepKick : this._smack1);
+            this._changeAnimationState(air ? (y < 0 ? this._axeKick : this._airSmack) : y > 0 ? this._uppercut : y < 0 ? this._sweepKick : this._smack1);
         } else if (this._mediumInput) {
             this._changeAnimationState(this._drawAnimation);
         } else if (this._heavyInput && air) {
@@ -468,6 +498,7 @@ export class Bowyer extends GreyboxPlayer<Look> {
         return { kit: "bowyer", move: name, canBeHit: this._canBeHit, hurtbox: this._hurtboxHeight(), hurtboxBottom: this._hurtboxBottom(),
             chargeLevel: state === this._drawAnimation || this._drawDashing ? this._levelFor(this._chargeTicks) : 0,
             facingLeft: this._flipped,
+            wallKickReady: this._wallKickReady() !== 0,
             visible: this._viewVisible, rayLines: this._rayMeshes.filter((m) => m.isVisible).length };
     }
 
@@ -504,6 +535,14 @@ export class Bowyer extends GreyboxPlayer<Look> {
         this._box("arrow", 0.5, 0.025, this._bowPivot, new Color3(0.85, 0.85, 0.8)).position.set(-0.1, 0, -0.02);
         this._box("arrowTip", 0.07, 0.05, this._bowPivot, new Color3(0.7, 0.7, 0.7)).position.set(0.17, 0, -0.02);
         this._view.setEnabled(false);
+        /* The wall kick cue: a bar on her wall side while a jump press would kick off it. */
+        this._kickCue = new TransformNode(this.getName() + "_KickCue", this._scene);
+        this._box("kickCue", 0.06, 0.8, this._kickCue, Color3.Lerp(PLAYER_COLORS[this._playerIndex] || PLAYER_COLORS[0], Color3.White(), 0.4), 0.85);
+        this._kickCue.setEnabled(false);
+    }
+
+    protected _hideKitExtras(): void {
+        this._kickCue?.setEnabled(false);
     }
 
     public setPalette(palette: number): void {
@@ -525,6 +564,12 @@ export class Bowyer extends GreyboxPlayer<Look> {
         }
         const state = this._currentAnimation;
         this._view.setEnabled(this._viewVisible);
+        const kickWall = this._viewVisible ? this._wallKickReady() : 0;
+        this._kickCue.setEnabled(kickWall !== 0);
+        if (kickWall !== 0) {
+            this._kickCue.position.copyFrom(this._position).addInPlaceFromFloats(kickWall * 0.25, 0.5, -0.3);
+            this._parts.kickCue.visibility = 0.55 + 0.45 * Math.sin(performance.now() / 1000 * Math.PI * 6);
+        }
         if (!this._viewVisible) {
             return;
         }
@@ -578,6 +623,7 @@ export class Bowyer extends GreyboxPlayer<Look> {
         this._bowPivot?.dispose();
         this._legPivot?.dispose();
         this._body?.dispose();
+        this._kickCue?.dispose();
         super._disposeKitView();
     }
 }
