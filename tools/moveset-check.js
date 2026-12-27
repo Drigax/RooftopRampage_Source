@@ -330,9 +330,10 @@ function bowyerInPage() {
         out.backdash = { distance: x0 - back[back.length - 1].a.simX, hittable: back.filter((e) => e.a.move === "backdash").every((e) => e.a.canBeHit) };
         startBattle(-3, 5);
         const fx = views()[0].simX;
+        const fy = views()[0].simY;
         const flip = run(45, (t) => t < 3 ? tap(HEAVY, 127) : idle);
         const flipped = flip.filter((e) => e.a.move === "flip");
-        out.flip = { ticks: flipped.length, distance: flip[flip.length - 1].a.simX - fx, peak: Math.max(...flip.map((e) => e.a.simY)) - flip[0].a.simY + 0.04,
+        out.flip = { ticks: flipped.length, distance: flip[flip.length - 1].a.simX - fx, peak: Math.max(...flip.map((e) => e.a.simY)) - fy,
             bottom: Math.min(...flipped.map((e) => e.a.hurtboxBottom)), landed: flip.some((e) => e.a.move === "flipLand") };
     }
     /* The axe kick from the flip lands on a standing player 2, who bounces up. */
@@ -1004,8 +1005,8 @@ const groundedShot = (from, to) => [...range(251, 255), ...range(from, to), ...r
             `slide: expected a 0.45 hurtbox, 600 damage and about 3 units, got ${JSON.stringify(bw.slide)}`);
         check(bw.backdash.distance > 1.9 && bw.backdash.distance < 2.1 && bw.backdash.hittable,
             `backdash: expected a hittable hop of about 2 units back, got ${JSON.stringify(bw.backdash)}`);
-        check(bw.flip.ticks === 30 && bw.flip.distance > 1.4 && bw.flip.distance < 1.6 && bw.flip.bottom === 0.4 && bw.flip.landed,
-            `front flip: expected 30 ticks in the flip stance (hurtbox from 0.4 up), 1.5 units forward, then the landing, got ${JSON.stringify(bw.flip)}`);
+        check(bw.flip.ticks === 30 && bw.flip.distance > 1.4 && bw.flip.distance < 1.6 && Math.abs(bw.flip.peak - 2.4) < 0.01 && bw.flip.bottom === 0.4 && bw.flip.landed,
+            `front flip: expected 30 ticks in the flip stance (hurtbox from 0.4 up), 1.5 units forward, about 2.4 up, then the landing, got ${JSON.stringify(bw.flip)}`);
         check(bw.axe.p2Damage === 1300 && bw.axe.bounced && bw.axe.landed,
             `axe kick: expected 1300 on a standing player 2, who bounces up, then the landing, got ${JSON.stringify(bw.axe)}`);
         check(bw.wallKick.facing.at >= 0 && bw.wallKick.facing.away > 1 && bw.wallKick.backward.at >= 0 && bw.wallKick.backward.away > 1,

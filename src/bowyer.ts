@@ -53,7 +53,7 @@ export class Bowyer extends GreyboxPlayer<Look> {
     public static readonly SLIDE_TICKS = 24;
     /* The front flip travels FLIP_DISTANCE forward and FLIP_HEIGHT up at the top over FLIP_TICKS, back to its start height. */
     public static readonly FLIP_DISTANCE = 1.5;
-    public static readonly FLIP_HEIGHT = 1.2;
+    public static readonly FLIP_HEIGHT = 2.4;
     public static readonly FLIP_TICKS = 30;
     public static readonly FLIP_LANDING = 6;
     /* Hurtbox bottom in the flip stance, clear of low rays. */
