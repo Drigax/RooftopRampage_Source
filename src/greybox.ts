@@ -45,7 +45,6 @@ export abstract class GreyboxPlayer<L> extends Player {
         attack.to = spec.startup + spec.active + spec.recovery - 1;
         attack.speed = 16;
         attack.loop = false;
-        attack.canCancelAfter = attack.to;
         attack.startupFrame = 0;
         attack.activeFrame = spec.startup;
         attack.recoveryFrame = spec.startup + spec.active;
@@ -92,7 +91,6 @@ export abstract class GreyboxPlayer<L> extends Player {
         state.to = ticks - 1;
         state.speed = 16;
         state.loop = false;
-        state.canCancelAfter = state.to;
         state.start = function () {
             this.playAnimation();
             self._canMove = false;

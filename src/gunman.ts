@@ -80,11 +80,7 @@ export class Gunman extends Player {
         /* Draw: brings the gun up before a grounded shot, then fires the shot named by _pendingShot. */
         this._drawGunAnimation.player = this;
         this._drawGunAnimation.spritePlayer = this._spritePlayer;
-        this._drawGunAnimation.from = 251;
-        this._drawGunAnimation.to = 255;
-        this._drawGunAnimation.speed = 33;
-        this._drawGunAnimation.canCancelAfter = 0;
-        this._drawGunAnimation.loop = false;
+        this._applyTiming(this._drawGunAnimation, "DrawGun");
         this._drawGunAnimation.start = function () {
             this.playAnimation();
             gunman._canMove = false;
@@ -107,12 +103,7 @@ export class Gunman extends Player {
         /* Holster: puts the gun away after a grounded shot. */
         this._holsterGunAnimation.player = this;
         this._holsterGunAnimation.spritePlayer = this._spritePlayer;
-        this._holsterGunAnimation.from = 251;
-        this._holsterGunAnimation.to = 255;
-        this._holsterGunAnimation.speed = 33;
-        this._holsterGunAnimation.canCancelAfter = 0;
-        this._holsterGunAnimation.reverse = true;
-        this._holsterGunAnimation.loop = false;
+        this._applyTiming(this._holsterGunAnimation, "HolsterGun");
         this._holsterGunAnimation.start = function () {
             this.playAnimation();
             gunman._canMove = false;
@@ -137,11 +128,7 @@ export class Gunman extends Player {
            keeps the progress. Plays the idle cells until its own art exists. */
         this._reloadAnimation.player = this;
         this._reloadAnimation.spritePlayer = this._spritePlayer;
-        this._reloadAnimation.from = 0;
-        this._reloadAnimation.to = 17;
-        this._reloadAnimation.speed = 100;
-        this._reloadAnimation.canCancelAfter = 0;
-        this._reloadAnimation.loop = true;
+        this._applyTiming(this._reloadAnimation, "Reload");
         this._reloadAnimation.start = function () {
             this.playAnimation();
             gunman._canMove = false;
@@ -171,11 +158,7 @@ export class Gunman extends Player {
 
         this._light1Attack.player = this;
         this._light1Attack.spritePlayer = this._spritePlayer;
-        this._light1Attack.from = 79;
-        this._light1Attack.to = 82;
-        this._light1Attack.speed = 50;
-        this._light1Attack.canCancelAfter = 82;
-        this._light1Attack.loop = false;
+        this._applyTiming(this._light1Attack, "Light1");
         this._light1Attack.start = function ()
         {
             this.playAnimation();
@@ -202,19 +185,12 @@ export class Gunman extends Player {
         this._light1Attack.hitstun = 0.1;
         this._light1Attack.launchDirection = new Vector3(1, 0, 0);
         this._light1Attack.damage = 500;
-        this._light1Attack.startupFrame = 78;
-        this._light1Attack.activeFrame = 80;
-        this._light1Attack.recoveryFrame = 81;
 
         /* */
 
         this._light2Attack.player = this;
         this._light2Attack.spritePlayer = this._spritePlayer;
-        this._light2Attack.from = 83;
-        this._light2Attack.to = 87;
-        this._light2Attack.speed = 50;
-        this._light2Attack.canCancelAfter = 87;
-        this._light2Attack.loop = false;
+        this._applyTiming(this._light2Attack, "Light2");
         this._light2Attack.start = function ()
         {
             this.playAnimation();
@@ -241,19 +217,12 @@ export class Gunman extends Player {
         this._light2Attack.hitstun = 0.1;
         this._light2Attack.launchDirection = new Vector3(1, 0, 0);
         this._light2Attack.damage = 500;
-        this._light2Attack.startupFrame = 82;
-        this._light2Attack.activeFrame = 84;
-        this._light2Attack.recoveryFrame = 86;
 
         /* */
 
         this._lightRapidJabAttack.player = this;
         this._lightRapidJabAttack.spritePlayer = this._spritePlayer;
-        this._lightRapidJabAttack.from = 88;
-        this._lightRapidJabAttack.to = 93;
-        this._lightRapidJabAttack.speed = 50;
-        this._lightRapidJabAttack.canCancelAfter = 93;
-        this._lightRapidJabAttack.loop = false;
+        this._applyTiming(this._lightRapidJabAttack, "LightRapidJab");
         this._lightRapidJabAttack.start = function ()
         {
             this.playAnimation();
@@ -279,19 +248,12 @@ export class Gunman extends Player {
         this._lightRapidJabAttack.hitstun = 0.3;
         this._lightRapidJabAttack.launchDirection = new Vector3(1, 0, 0);
         this._lightRapidJabAttack.damage = 200;
-        this._lightRapidJabAttack.startupFrame = 87;
-        this._lightRapidJabAttack.activeFrame = 87;
-        this._lightRapidJabAttack.recoveryFrame = 92;
 
         /* */
 
         this._lightFinisherAttack.player = this;
         this._lightFinisherAttack.spritePlayer = this._spritePlayer;
-        this._lightFinisherAttack.from = 93;
-        this._lightFinisherAttack.to = 107;
-        this._lightFinisherAttack.speed = 50;
-        this._lightFinisherAttack.canCancelAfter = 105;
-        this._lightFinisherAttack.loop = false;
+        this._applyTiming(this._lightFinisherAttack, "LightFinisher");
         this._lightFinisherAttack.start = function ()
         {
             this.playAnimation();
@@ -319,19 +281,12 @@ export class Gunman extends Player {
         this._lightFinisherAttack.hitstun = 0.3;
         this._lightFinisherAttack.launchDirection = new Vector3(10, 5, 0);
         this._lightFinisherAttack.damage = 1500;
-        this._lightFinisherAttack.startupFrame = 93;
-        this._lightFinisherAttack.activeFrame = 95;
-        this._lightFinisherAttack.recoveryFrame = 103;
 
         /* */
 
         this._heavy1Attack.player = this;
         this._heavy1Attack.spritePlayer = this._spritePlayer;
-        this._heavy1Attack.from = 115;
-        this._heavy1Attack.to = 124;
-        this._heavy1Attack.speed = 50;
-        this._heavy1Attack.canCancelAfter = 124;
-        this._heavy1Attack.loop = false;
+        this._applyTiming(this._heavy1Attack, "Heavy1");
         this._heavy1Attack.start = function ()
         {
             this.playAnimation();
@@ -353,19 +308,12 @@ export class Gunman extends Player {
         this._heavy1Attack.hitstun = 0.5;
         this._heavy1Attack.launchDirection = new Vector3(15, 5, 0);
         this._heavy1Attack.damage = 2000;
-        this._heavy1Attack.startupFrame = 115;
-        this._heavy1Attack.activeFrame = 121;
-        this._heavy1Attack.recoveryFrame = 123;
 
         /* */
 
         this._heavyLauncherAttack.player = this;
         this._heavyLauncherAttack.spritePlayer = this._spritePlayer;
-        this._heavyLauncherAttack.from = 109;
-        this._heavyLauncherAttack.to = 114;
-        this._heavyLauncherAttack.speed = 50;
-        this._heavyLauncherAttack.canCancelAfter = 114;
-        this._heavyLauncherAttack.loop = false;
+        this._applyTiming(this._heavyLauncherAttack, "HeavyLauncher");
         this._heavyLauncherAttack.start = function ()
         {
             this.playAnimation();
@@ -391,20 +339,13 @@ export class Gunman extends Player {
         this._heavyLauncherAttack.hitstun = 0.25;
         this._heavyLauncherAttack.launchDirection = new Vector3(1, 10, 0);
         this._heavyLauncherAttack.damage = 1000;
-        this._heavyLauncherAttack.startupFrame = 109;
-        this._heavyLauncherAttack.activeFrame = 111;
-        this._heavyLauncherAttack.recoveryFrame = 113;
         this._heavyLauncherAttack.superArmor = true;
 
         /* */
 
         this._jumpKickAttack.player = this;
         this._jumpKickAttack.spritePlayer = this._spritePlayer;
-        this._jumpKickAttack.from = 49;
-        this._jumpKickAttack.to = 57;
-        this._jumpKickAttack.speed = 50;
-        this._jumpKickAttack.canCancelAfter = 54;
-        this._jumpKickAttack.loop = false;
+        this._applyTiming(this._jumpKickAttack, "JumpKick");
         this._jumpKickAttack.start = function ()
         {
             this.playAnimation();
@@ -430,19 +371,12 @@ export class Gunman extends Player {
         this._jumpKickAttack.hitstun = 0.3;
         this._jumpKickAttack.launchDirection = new Vector3(10, 2.5, 0);
         this._jumpKickAttack.damage = 1000;
-        this._jumpKickAttack.startupFrame = 49;
-        this._jumpKickAttack.activeFrame = 49;
-        this._jumpKickAttack.recoveryFrame = 57;
 
         /* */
 
         this._jumpDiveKickAttack.player = this;
         this._jumpDiveKickAttack.spritePlayer = this._spritePlayer;
-        this._jumpDiveKickAttack.from = 58;
-        this._jumpDiveKickAttack.to = 66;
-        this._jumpDiveKickAttack.speed = 50;
-        this._jumpDiveKickAttack.canCancelAfter = 66;
-        this._jumpDiveKickAttack.loop = false;
+        this._applyTiming(this._jumpDiveKickAttack, "JumpDiveKick");
         this._jumpDiveKickAttack.start = function ()
         {
             this.playAnimation();
@@ -473,19 +407,12 @@ export class Gunman extends Player {
         this._jumpDiveKickAttack.hitstun = 0.3;
         this._jumpDiveKickAttack.launchDirection = new Vector3(10, -20, 0);
         this._jumpDiveKickAttack.damage = 2000;
-        this._jumpDiveKickAttack.startupFrame = 58;
-        this._jumpDiveKickAttack.activeFrame = 58;
-        this._jumpDiveKickAttack.recoveryFrame = 66;
 
         /* Spin kick: medium in the air, hitting both sides, with the usual air movement. Plays the heavy kick's cells
            until its own art exists. */
         this._jumpSpinKickAttack.player = this;
         this._jumpSpinKickAttack.spritePlayer = this._spritePlayer;
-        this._jumpSpinKickAttack.from = 115;
-        this._jumpSpinKickAttack.to = 124;
-        this._jumpSpinKickAttack.speed = 50;
-        this._jumpSpinKickAttack.canCancelAfter = 124;
-        this._jumpSpinKickAttack.loop = false;
+        this._applyTiming(this._jumpSpinKickAttack, "JumpSpinKick");
         this._jumpSpinKickAttack.start = function ()
         {
             this.playAnimation();
@@ -510,19 +437,12 @@ export class Gunman extends Player {
         this._jumpSpinKickAttack.hitstun = 0.3;
         this._jumpSpinKickAttack.launchDirection = new Vector3(8, 6, 0);
         this._jumpSpinKickAttack.damage = 1200;
-        this._jumpSpinKickAttack.startupFrame = 115;
-        this._jumpSpinKickAttack.activeFrame = 119;
-        this._jumpSpinKickAttack.recoveryFrame = 122;
 
         /* Flip kick: up + medium in the air. One hit ray per active cell sweeps FLIP_KICK_SWEEP from beneath the
            player, around the front, to behind the head. Plays the jump kick's cells until its own art exists. */
         this._jumpFlipKickAttack.player = this;
         this._jumpFlipKickAttack.spritePlayer = this._spritePlayer;
-        this._jumpFlipKickAttack.from = 49;
-        this._jumpFlipKickAttack.to = 57;
-        this._jumpFlipKickAttack.speed = 40;
-        this._jumpFlipKickAttack.canCancelAfter = 57;
-        this._jumpFlipKickAttack.loop = false;
+        this._applyTiming(this._jumpFlipKickAttack, "JumpFlipKick");
         this._jumpFlipKickAttack.start = function ()
         {
             this.playAnimation();
@@ -550,19 +470,12 @@ export class Gunman extends Player {
         this._jumpFlipKickAttack.hitstun = 0.35;
         this._jumpFlipKickAttack.launchDirection = new Vector3(3, 10, 0);
         this._jumpFlipKickAttack.damage = 1500;
-        this._jumpFlipKickAttack.startupFrame = 49;
-        this._jumpFlipKickAttack.activeFrame = 50;
-        this._jumpFlipKickAttack.recoveryFrame = 56;
 
         /* */
 
         this._shootGunAttack.player = this;
         this._shootGunAttack.spritePlayer = this._spritePlayer;
-        this._shootGunAttack.from = 188;
-        this._shootGunAttack.to = 199;
-        this._shootGunAttack.speed = 50;
-        this._shootGunAttack.canCancelAfter = 197;
-        this._shootGunAttack.loop = false;
+        this._applyTiming(this._shootGunAttack, "ShootGun");
         this._shootGunAttack.start = function ()
         {
             this.playAnimation();
@@ -590,20 +503,13 @@ export class Gunman extends Player {
         this._shootGunAttack.hitstun = 0.3;
         this._shootGunAttack.launchDirection = new Vector3(10, 5, 0);
         this._shootGunAttack.damage = 1000;
-        this._shootGunAttack.startupFrame = 188;
-        this._shootGunAttack.activeFrame = 191;
-        this._shootGunAttack.recoveryFrame = 192;
 
         /* */
 
         this._shootGunPos45Attack.player = this;
         this._shootGunPos45Attack.spritePlayer = this._spritePlayer;
         /* Starts on the last aiming cell, so the angled shot fires 50 ms in. */
-        this._shootGunPos45Attack.from = 202;
-        this._shootGunPos45Attack.to = 211;
-        this._shootGunPos45Attack.speed = 50;
-        this._shootGunPos45Attack.canCancelAfter = 209;
-        this._shootGunPos45Attack.loop = false;
+        this._applyTiming(this._shootGunPos45Attack, "ShootGunPos45");
         this._shootGunPos45Attack.start = function ()
         {
             this.playAnimation();
@@ -632,19 +538,12 @@ export class Gunman extends Player {
         this._shootGunPos45Attack.hitstun = 0.3;
         this._shootGunPos45Attack.launchDirection = new Vector3(10, 5, 0);
         this._shootGunPos45Attack.damage = 1000;
-        this._shootGunPos45Attack.startupFrame = 202;
-        this._shootGunPos45Attack.activeFrame = 203;
-        this._shootGunPos45Attack.recoveryFrame = 204;
 
         /* */
 
         this._jumpShootGunAttack.player = this;
         this._jumpShootGunAttack.spritePlayer = this._spritePlayer;
-        this._jumpShootGunAttack.from = 212;
-        this._jumpShootGunAttack.to = 223;
-        this._jumpShootGunAttack.speed = 50;
-        this._jumpShootGunAttack.canCancelAfter = 220;
-        this._jumpShootGunAttack.loop = false;
+        this._applyTiming(this._jumpShootGunAttack, "JumpShootGun");
         this._jumpShootGunAttack.start = function ()
         {
             this.playAnimation();
@@ -676,20 +575,13 @@ export class Gunman extends Player {
         this._jumpShootGunAttack.hitstun = 0.3;
         this._jumpShootGunAttack.launchDirection = new Vector3(10, 5, 0);
         this._jumpShootGunAttack.damage = 1000;
-        this._jumpShootGunAttack.startupFrame = 212;
-        this._jumpShootGunAttack.activeFrame = 215;
-        this._jumpShootGunAttack.recoveryFrame = 216;
 
         /* */
 
         this._jumpShootGunPos45Attack.player = this;
         this._jumpShootGunPos45Attack.spritePlayer = this._spritePlayer;
         /* Starts on the last aiming cell, so the angled shot fires 50 ms in. */
-        this._jumpShootGunPos45Attack.from = 226;
-        this._jumpShootGunPos45Attack.to = 235;
-        this._jumpShootGunPos45Attack.speed = 50;
-        this._jumpShootGunPos45Attack.canCancelAfter = 232;
-        this._jumpShootGunPos45Attack.loop = false;
+        this._applyTiming(this._jumpShootGunPos45Attack, "JumpShootGunPos45");
         this._jumpShootGunPos45Attack.start = function ()
         {
             this.playAnimation();
@@ -722,20 +614,13 @@ export class Gunman extends Player {
         this._jumpShootGunPos45Attack.hitstun = 0.3;
         this._jumpShootGunPos45Attack.launchDirection = new Vector3(10, 5, 0);
         this._jumpShootGunPos45Attack.damage = 1000;
-        this._jumpShootGunPos45Attack.startupFrame = 226;
-        this._jumpShootGunPos45Attack.activeFrame = 227;
-        this._jumpShootGunPos45Attack.recoveryFrame = 228;
 
         /* */
 
         this._jumpShootGunNeg45Attack.player = this;
         this._jumpShootGunNeg45Attack.spritePlayer = this._spritePlayer;
         /* Starts on the last aiming cell, so the angled shot fires 50 ms in. */
-        this._jumpShootGunNeg45Attack.from = 238;
-        this._jumpShootGunNeg45Attack.to = 247;
-        this._jumpShootGunNeg45Attack.speed = 50;
-        this._jumpShootGunNeg45Attack.canCancelAfter = 243;
-        this._jumpShootGunNeg45Attack.loop = false;
+        this._applyTiming(this._jumpShootGunNeg45Attack, "JumpShootGunNeg45");
         this._jumpShootGunNeg45Attack.start = function ()
         {
             this.playAnimation();
@@ -767,18 +652,11 @@ export class Gunman extends Player {
         this._jumpShootGunNeg45Attack.hitstun = 0.3;
         this._jumpShootGunNeg45Attack.launchDirection = new Vector3(10, 5, 0);
         this._jumpShootGunNeg45Attack.damage = 1000;
-        this._jumpShootGunNeg45Attack.startupFrame = 238;
-        this._jumpShootGunNeg45Attack.activeFrame = 239;
-        this._jumpShootGunNeg45Attack.recoveryFrame = 240;
 
         /* Crouched shot: down + heavy on the ground. Uses the standing shot's frames until its own art exists. */
         this._crouchShootGunAttack.player = this;
         this._crouchShootGunAttack.spritePlayer = this._spritePlayer;
-        this._crouchShootGunAttack.from = 188;
-        this._crouchShootGunAttack.to = 199;
-        this._crouchShootGunAttack.speed = 50;
-        this._crouchShootGunAttack.canCancelAfter = 197;
-        this._crouchShootGunAttack.loop = false;
+        this._applyTiming(this._crouchShootGunAttack, "CrouchShootGun");
         this._crouchShootGunAttack.start = function ()
         {
             this.playAnimation();
@@ -805,19 +683,12 @@ export class Gunman extends Player {
         this._crouchShootGunAttack.hitstun = 0.3;
         this._crouchShootGunAttack.launchDirection = new Vector3(10, 5, 0);
         this._crouchShootGunAttack.damage = 1000;
-        this._crouchShootGunAttack.startupFrame = 188;
-        this._crouchShootGunAttack.activeFrame = 191;
-        this._crouchShootGunAttack.recoveryFrame = 192;
 
         /* */
 
         this._wallRunAnimation.player = this;
         this._wallRunAnimation.spritePlayer = this._spritePlayer;
-        this._wallRunAnimation.from = 18;
-        this._wallRunAnimation.to = 27;
-        this._wallRunAnimation.speed = 50;
-        this._wallRunAnimation.canCancelAfter = 18;
-        this._wallRunAnimation.loop = true;
+        this._applyTiming(this._wallRunAnimation, "WallRun");
         this._wallRunAnimation.start = function ()
         {
             this.playAnimation();
@@ -857,11 +728,7 @@ export class Gunman extends Player {
 
         this._wallRunFlipAnimation.player = this;
         this._wallRunFlipAnimation.spritePlayer = this._spritePlayer;
-        this._wallRunFlipAnimation.from = 51;
-        this._wallRunFlipAnimation.to = 54;
-        this._wallRunFlipAnimation.speed = 100;
-        this._wallRunFlipAnimation.canCancelAfter = 51;
-        this._wallRunFlipAnimation.loop = false;
+        this._applyTiming(this._wallRunFlipAnimation, "WallRunFlip");
         this._wallRunFlipAnimation.start = function ()
         {
             this.playAnimation();
@@ -908,11 +775,7 @@ export class Gunman extends Player {
            rises for LEAN_RECOVERY_TICKS, hittable. Shares the dash cooldown. Plays the idle cells until its own art exists. */
         this._leanBackAnimation.player = this;
         this._leanBackAnimation.spritePlayer = this._spritePlayer;
-        this._leanBackAnimation.from = 0;
-        this._leanBackAnimation.to = 17;
-        this._leanBackAnimation.speed = 100;
-        this._leanBackAnimation.canCancelAfter = 0;
-        this._leanBackAnimation.loop = true;
+        this._applyTiming(this._leanBackAnimation, "LeanBack");
         this._leanBackAnimation.start = function () {
             this.playAnimation();
             gunman._canMove = false;
@@ -939,6 +802,7 @@ export class Gunman extends Player {
         this._leanBackAnimation.stop = () => {
             this._dashCooldownTimerElapsed = this._dashCooldownTimer;
         };
+        this._animationData().checkAllApplied();
     }
 
     protected _resetKit(): void {

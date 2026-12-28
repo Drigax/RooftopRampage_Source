@@ -12,6 +12,7 @@ import { loadSound } from "./audio"
 import { SimReader, SimWriter } from "./simState";
 import { ARMOR_COLOR, PLAYER_COLORS } from "./effects"
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import { AnimationData, GUNMAN_ANIMATIONS, TimedState } from "./animationData";
 
 
 class AnimationStateBase {
@@ -23,7 +24,6 @@ class AnimationStateBase {
     reverse: boolean; /* should we play this animation in reverse? */
     loop: boolean; /* should this animation loop? */
     onAnimationEnd: () => void = () => {}; /* do we want to define a callback for this animation finishing? */
-    canCancelAfter: number; /* when can the player cancel this animation into a dash animation? */
     update () {};
     start () {};
     stop () {};
@@ -434,11 +434,7 @@ export abstract class Player implements IDisposable {
         /* idle frame data and state logic */
         this._idleAnimation.player = this;
         this._idleAnimation.spritePlayer = this._spritePlayer;
-        this._idleAnimation.from = 0;
-        this._idleAnimation.to = 17;
-        this._idleAnimation.speed = 100;
-        this._idleAnimation.canCancelAfter = 0;
-        this._idleAnimation.loop = true;
+        this._applyTiming(this._idleAnimation, "Idle");
         this._idleAnimation.start = function () {
             this.playAnimation();
             this.player._canMove = true;
@@ -455,11 +451,7 @@ export abstract class Player implements IDisposable {
         /* running animation frame data and state logic */
         this._runAnimation.player = this;
         this._runAnimation.spritePlayer = this._spritePlayer;
-        this._runAnimation.from = 18;
-        this._runAnimation.to = 27;
-        this._runAnimation.speed = 100;
-        this._runAnimation.canCancelAfter = 0;
-        this._runAnimation.loop = true;
+        this._applyTiming(this._runAnimation, "Run");
         this._runAnimation.start = function () {
             this.playAnimation();
             this.player._canMove = true;
@@ -481,11 +473,7 @@ export abstract class Player implements IDisposable {
         /* Jump animation frame data and state logic */
         this._jumpAnimation.player = this;
         this._jumpAnimation.spritePlayer = this._spritePlayer;
-        this._jumpAnimation.from = 29;
-        this._jumpAnimation.to = 36;
-        this._jumpAnimation.speed = 100;
-        this._jumpAnimation.canCancelAfter = 0;
-        this._jumpAnimation.loop = false;
+        this._applyTiming(this._jumpAnimation, "Jump");
         this._jumpAnimation.start = function () {
             this.playAnimation();
             this.player._canMove = true;
@@ -515,11 +503,7 @@ export abstract class Player implements IDisposable {
         /* Fall animation frame data and state logic */
         this._fallAnimation.player = this;
         this._fallAnimation.spritePlayer = this._spritePlayer;
-        this._fallAnimation.from = 36;
-        this._fallAnimation.to = 48;
-        this._fallAnimation.speed = 100;
-        this._fallAnimation.canCancelAfter = 0;
-        this._fallAnimation.loop = false;
+        this._applyTiming(this._fallAnimation, "Fall");
         this._fallAnimation.start = function () {
             this.playAnimation();
             this.player._jumpSpeedCurrent = 0;
@@ -536,11 +520,7 @@ export abstract class Player implements IDisposable {
         /* dash animation frame data and state logic */
         this._dashAnimation.player = this;
         this._dashAnimation.spritePlayer = this._spritePlayer;
-        this._dashAnimation.from = 71;
-        this._dashAnimation.to = 77;
-        this._dashAnimation.speed = 100;
-        this._dashAnimation.canCancelAfter = 0;
-        this._dashAnimation.loop = false;
+        this._applyTiming(this._dashAnimation, "Dash");
         this._dashAnimation.start = function () {
             this.playAnimation();
             this.player._jumpSpeedCurrent = 0;
@@ -588,11 +568,7 @@ export abstract class Player implements IDisposable {
 
         this._hitAnimation.player = this;
         this._hitAnimation.spritePlayer = this._spritePlayer;
-        this._hitAnimation.from = 125;
-        this._hitAnimation.to = 125;
-        this._hitAnimation.speed = 50;
-        this._hitAnimation.loop = false;
-        this._hitAnimation.canCancelAfter = 87;
+        this._applyTiming(this._hitAnimation, "Hit");
         this._hitAnimation.start = function()
         {
             this.playAnimation();
@@ -615,11 +591,7 @@ export abstract class Player implements IDisposable {
 
         this._dieAnimation.player = this;
         this._dieAnimation.spritePlayer = this._spritePlayer;
-        this._dieAnimation.from = 126;
-        this._dieAnimation.to = 126;
-        this._dieAnimation.speed = 100;
-        this._dieAnimation.loop = false;
-        this._dieAnimation.canCancelAfter = 87;
+        this._applyTiming(this._dieAnimation, "Die");
         this._dieAnimation.start = function()
         {
             this.playAnimation();
@@ -639,11 +611,7 @@ export abstract class Player implements IDisposable {
            The animation reuses the launcher's frames until the getup has its own. */
         this._getupAttack.player = this;
         this._getupAttack.spritePlayer = this._spritePlayer;
-        this._getupAttack.from = 109;
-        this._getupAttack.to = 114;
-        this._getupAttack.speed = 80;
-        this._getupAttack.canCancelAfter = 114;
-        this._getupAttack.loop = false;
+        this._applyTiming(this._getupAttack, "Getup");
         this._getupAttack.start = () => {
             this._getupAttack.playAnimation();
             this._canMove = false;
@@ -664,9 +632,6 @@ export abstract class Player implements IDisposable {
         this._getupAttack.hitstun = 0.5;
         this._getupAttack.launchDirection = new Vector3(15, 6, 0);
         this._getupAttack.damage = 0;
-        this._getupAttack.startupFrame = 109;
-        this._getupAttack.activeFrame = 111;
-        this._getupAttack.recoveryFrame = 114;
         this._getupAttack.ignoresInvulnerability = true;
         this._getupAttack.minSeparation = Player.GETUP_MIN_SEPARATION;
 
@@ -674,6 +639,16 @@ export abstract class Player implements IDisposable {
         this._setupKit();
 
         return Promise.resolve();
+    }
+
+    /* The sprite manifest and timing data the shared states and the kit's states read; the gunman's sheet by default. */
+    protected _animationData(): AnimationData {
+        return GUNMAN_ANIMATIONS;
+    }
+
+    /* Sets STATE's frames, delay and attack phases from the timing data's state NAME. */
+    protected _applyTiming(state: TimedState, name: string): void {
+        this._animationData().apply(state, name);
     }
 
     /* Sets up the kit's own states and attacks; called at the end of _setupAnimations, once the sprite exists. */
