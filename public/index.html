@@ -652,8 +652,9 @@ section.moves { margin-bottom: 40px; }
 (function () {
     "use strict";
 
-    /* Sprite sheets: 8 columns of 32x32 frames, indexed left to right, top to bottom. */
-    var SHEETS = ["Sprites/Fighter1.png", "Sprites/Fighter2.png"];
+    /* The gunman's index sheet (8 columns of 32x32 frames, indexed left to right, top to bottom; pixel (i, i, i) is
+       palette index i) and his palettes, inserted from his sprite manifest by the build. */
+    var GUNMAN = <%= gunmanSprites %>;
     var CELL = 32, COLS = 8;
     var W = 72, H = 64, FLOOR = 54;
     var SPRITE_X = 20, WALL_X = W - 10;
@@ -842,7 +843,35 @@ section.moves { margin-bottom: 40px; }
     } catch (e) { /* storage unavailable */ }
     if (!SCHEMES[state.scheme]) state.scheme = "kb";
 
-    var sheets = SHEETS.map(function (src) { var img = new Image(); img.src = src; return img; });
+    /* One canvas per palette holding the sheet in that palette's colors, filled once the sheet loads. */
+    var sheets = [];
+    fetch("Sprites/" + GUNMAN.sheet + ".png").then(function (r) { return r.blob(); })
+        .then(function (blob) { return createImageBitmap(blob, { premultiplyAlpha: "none", colorSpaceConversion: "none" }); })
+        .then(function (bitmap) {
+            sheets = GUNMAN.palettes.map(function (palette) {
+                var canvas = document.createElement("canvas");
+                canvas.width = bitmap.width;
+                canvas.height = bitmap.height;
+                var g = canvas.getContext("2d");
+                g.drawImage(bitmap, 0, 0);
+                var image = g.getImageData(0, 0, bitmap.width, bitmap.height);
+                var d = image.data;
+                for (var p = 0; p < d.length; p += 4) {
+                    if (d[p + 3] === 255) {
+                        var hex = palette[d[p]];
+                        d[p] = parseInt(hex.substr(1, 2), 16);
+                        d[p + 1] = parseInt(hex.substr(3, 2), 16);
+                        d[p + 2] = parseInt(hex.substr(5, 2), 16);
+                    } else {
+                        d[p + 3] = 0;
+                    }
+                }
+                g.putImageData(image, 0, 0);
+                return canvas;
+            });
+            /* Cards off screen skip their frames, so each is drawn once with the sheet. */
+            cards.forEach(drawCard);
+        });
     var cards = [];
 
     function renderCombo(m) {
@@ -920,7 +949,7 @@ section.moves { margin-bottom: 40px; }
         ctx.fillRect(px + 16 - sw / 2, FLOOR, sw, 2);
         /* Sprite */
         var img = sheets[state.fighter];
-        if (img.complete && img.naturalWidth) {
+        if (img) {
             var sx = (f.idx % COLS) * CELL, sy = Math.floor(f.idx / COLS) * CELL;
             /* Frames put the feet on the cell's last row, so the cell bottom sits on the floor line. */
             var dy = FLOOR - CELL - lift;

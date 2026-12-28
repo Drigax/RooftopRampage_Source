@@ -19,7 +19,7 @@ export const CHARACTERS: { name: string, playable: boolean, testing?: boolean }[
     { name: "BOWYER", playable: true, testing: true }
 ];
 
-/* Palettes per character, indexed by Character. The gunman's palettes are the Fighter1 and Fighter2 sprite sheets;
+/* Palettes per character, indexed by Character. The gunman's palettes are the two in his sprite manifest;
    the greybox kits' are their mannequins' colors. */
 export const CHARACTER_PALETTE_COUNT: number[] = [2, 2, 2];
 

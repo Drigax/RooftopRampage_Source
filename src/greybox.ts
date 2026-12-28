@@ -40,7 +40,6 @@ export abstract class GreyboxPlayer<L> extends Player {
     protected _defineMove(attack: Attack, spec: MoveSpec<L>): void {
         const self = this;
         attack.player = this;
-        attack.spritePlayer = this._spritePlayer;
         attack.from = 0;
         attack.to = spec.startup + spec.active + spec.recovery - 1;
         attack.speed = 16;
@@ -86,7 +85,6 @@ export abstract class GreyboxPlayer<L> extends Player {
     protected _defineTimed(state: AnimationState, ticks: number, end: () => void, canBeHit = true): void {
         const self = this;
         state.player = this;
-        state.spritePlayer = this._spritePlayer;
         state.from = 0;
         state.to = ticks - 1;
         state.speed = 16;

@@ -1,12 +1,14 @@
 import gunmanSprites from "./data/gunman.sprites.json";
 import gunmanTiming from "./data/gunman.timing.json";
 
-/* A sprite sheet's manifest: each animation's cells in frame order, by name. */
+/* A sprite sheet's manifest: each animation's cells in frame order, by name, and the palettes that color the sheet.
+   The sheet stores palette indices; palettes[n][i] is color i of palette n, as "#rrggbb". */
 export interface SpriteManifest {
     sheet: string;
     cellSize: number;
     columns: number;
     animations: { [name: string]: { cells: number[] } };
+    palettes: string[][];
 }
 
 /* One animation state's timing. Frame indices count from the animation's first frame. */
@@ -41,12 +43,17 @@ export interface TimedState {
 const STATE_KEYS = new Set(["animation", "delay", "loop", "reverse", "startup", "active", "recovery"]);
 
 /* A character's sprite manifest and timing data, checked against each other when constructed: every state names an
-   animation in the manifest, each animation's cells are consecutive, and every phase index falls within its
-   animation's frames. A failed check throws, naming the character and the state. */
+   animation in the manifest, each animation's cells are consecutive, every phase index falls within its
+   animation's frames, and the palettes are "#rrggbb" colors, the same number in each. A failed check throws, naming
+   the character and the state. */
 export class AnimationData {
     private readonly _applied = new Set<string>();
 
     constructor(readonly character: string, readonly sprites: SpriteManifest, readonly timing: TimingData) {
+        const size = sprites.palettes?.[0]?.length ?? 0;
+        if (!size || sprites.palettes.some((palette) => palette.length !== size || palette.some((c) => !/^#[0-9a-f]{6}$/i.test(c)))) {
+            this._fail("palettes need the same number of #rrggbb colors each");
+        }
         for (const [name, anim] of Object.entries(sprites.animations)) {
             const cells = anim.cells;
             if (!cells.length || cells.some((cell, i) => i > 0 && cell !== cells[i - 1] + 1)) {

@@ -79,7 +79,6 @@ export class Gunman extends Player {
 
         /* Draw: brings the gun up before a grounded shot, then fires the shot named by _pendingShot. */
         this._drawGunAnimation.player = this;
-        this._drawGunAnimation.spritePlayer = this._spritePlayer;
         this._applyTiming(this._drawGunAnimation, "DrawGun");
         this._drawGunAnimation.start = function () {
             this.playAnimation();
@@ -102,7 +101,6 @@ export class Gunman extends Player {
 
         /* Holster: puts the gun away after a grounded shot. */
         this._holsterGunAnimation.player = this;
-        this._holsterGunAnimation.spritePlayer = this._spritePlayer;
         this._applyTiming(this._holsterGunAnimation, "HolsterGun");
         this._holsterGunAnimation.start = function () {
             this.playAnimation();
@@ -127,7 +125,6 @@ export class Gunman extends Player {
         /* Reload: stands in place until RELOAD_TIME seconds of reloading refill the gun. A dash or a hit cancels it and
            keeps the progress. Plays the idle cells until its own art exists. */
         this._reloadAnimation.player = this;
-        this._reloadAnimation.spritePlayer = this._spritePlayer;
         this._applyTiming(this._reloadAnimation, "Reload");
         this._reloadAnimation.start = function () {
             this.playAnimation();
@@ -157,7 +154,6 @@ export class Gunman extends Player {
         /* */
 
         this._light1Attack.player = this;
-        this._light1Attack.spritePlayer = this._spritePlayer;
         this._applyTiming(this._light1Attack, "Light1");
         this._light1Attack.start = function ()
         {
@@ -189,7 +185,6 @@ export class Gunman extends Player {
         /* */
 
         this._light2Attack.player = this;
-        this._light2Attack.spritePlayer = this._spritePlayer;
         this._applyTiming(this._light2Attack, "Light2");
         this._light2Attack.start = function ()
         {
@@ -221,7 +216,6 @@ export class Gunman extends Player {
         /* */
 
         this._lightRapidJabAttack.player = this;
-        this._lightRapidJabAttack.spritePlayer = this._spritePlayer;
         this._applyTiming(this._lightRapidJabAttack, "LightRapidJab");
         this._lightRapidJabAttack.start = function ()
         {
@@ -252,7 +246,6 @@ export class Gunman extends Player {
         /* */
 
         this._lightFinisherAttack.player = this;
-        this._lightFinisherAttack.spritePlayer = this._spritePlayer;
         this._applyTiming(this._lightFinisherAttack, "LightFinisher");
         this._lightFinisherAttack.start = function ()
         {
@@ -285,7 +278,6 @@ export class Gunman extends Player {
         /* */
 
         this._heavy1Attack.player = this;
-        this._heavy1Attack.spritePlayer = this._spritePlayer;
         this._applyTiming(this._heavy1Attack, "Heavy1");
         this._heavy1Attack.start = function ()
         {
@@ -312,7 +304,6 @@ export class Gunman extends Player {
         /* */
 
         this._heavyLauncherAttack.player = this;
-        this._heavyLauncherAttack.spritePlayer = this._spritePlayer;
         this._applyTiming(this._heavyLauncherAttack, "HeavyLauncher");
         this._heavyLauncherAttack.start = function ()
         {
@@ -344,7 +335,6 @@ export class Gunman extends Player {
         /* */
 
         this._jumpKickAttack.player = this;
-        this._jumpKickAttack.spritePlayer = this._spritePlayer;
         this._applyTiming(this._jumpKickAttack, "JumpKick");
         this._jumpKickAttack.start = function ()
         {
@@ -375,7 +365,6 @@ export class Gunman extends Player {
         /* */
 
         this._jumpDiveKickAttack.player = this;
-        this._jumpDiveKickAttack.spritePlayer = this._spritePlayer;
         this._applyTiming(this._jumpDiveKickAttack, "JumpDiveKick");
         this._jumpDiveKickAttack.start = function ()
         {
@@ -411,7 +400,6 @@ export class Gunman extends Player {
         /* Spin kick: medium in the air, hitting both sides, with the usual air movement. Plays the heavy kick's cells
            until its own art exists. */
         this._jumpSpinKickAttack.player = this;
-        this._jumpSpinKickAttack.spritePlayer = this._spritePlayer;
         this._applyTiming(this._jumpSpinKickAttack, "JumpSpinKick");
         this._jumpSpinKickAttack.start = function ()
         {
@@ -441,7 +429,6 @@ export class Gunman extends Player {
         /* Flip kick: up + medium in the air. One hit ray per active cell sweeps FLIP_KICK_SWEEP from beneath the
            player, around the front, to behind the head. Plays the jump kick's cells until its own art exists. */
         this._jumpFlipKickAttack.player = this;
-        this._jumpFlipKickAttack.spritePlayer = this._spritePlayer;
         this._applyTiming(this._jumpFlipKickAttack, "JumpFlipKick");
         this._jumpFlipKickAttack.start = function ()
         {
@@ -474,7 +461,6 @@ export class Gunman extends Player {
         /* */
 
         this._shootGunAttack.player = this;
-        this._shootGunAttack.spritePlayer = this._spritePlayer;
         this._applyTiming(this._shootGunAttack, "ShootGun");
         this._shootGunAttack.start = function ()
         {
@@ -507,7 +493,6 @@ export class Gunman extends Player {
         /* */
 
         this._shootGunPos45Attack.player = this;
-        this._shootGunPos45Attack.spritePlayer = this._spritePlayer;
         /* Starts on the last aiming cell, so the angled shot fires 50 ms in. */
         this._applyTiming(this._shootGunPos45Attack, "ShootGunPos45");
         this._shootGunPos45Attack.start = function ()
@@ -542,7 +527,6 @@ export class Gunman extends Player {
         /* */
 
         this._jumpShootGunAttack.player = this;
-        this._jumpShootGunAttack.spritePlayer = this._spritePlayer;
         this._applyTiming(this._jumpShootGunAttack, "JumpShootGun");
         this._jumpShootGunAttack.start = function ()
         {
@@ -579,7 +563,6 @@ export class Gunman extends Player {
         /* */
 
         this._jumpShootGunPos45Attack.player = this;
-        this._jumpShootGunPos45Attack.spritePlayer = this._spritePlayer;
         /* Starts on the last aiming cell, so the angled shot fires 50 ms in. */
         this._applyTiming(this._jumpShootGunPos45Attack, "JumpShootGunPos45");
         this._jumpShootGunPos45Attack.start = function ()
@@ -618,7 +601,6 @@ export class Gunman extends Player {
         /* */
 
         this._jumpShootGunNeg45Attack.player = this;
-        this._jumpShootGunNeg45Attack.spritePlayer = this._spritePlayer;
         /* Starts on the last aiming cell, so the angled shot fires 50 ms in. */
         this._applyTiming(this._jumpShootGunNeg45Attack, "JumpShootGunNeg45");
         this._jumpShootGunNeg45Attack.start = function ()
@@ -655,7 +637,6 @@ export class Gunman extends Player {
 
         /* Crouched shot: down + heavy on the ground. Uses the standing shot's frames until its own art exists. */
         this._crouchShootGunAttack.player = this;
-        this._crouchShootGunAttack.spritePlayer = this._spritePlayer;
         this._applyTiming(this._crouchShootGunAttack, "CrouchShootGun");
         this._crouchShootGunAttack.start = function ()
         {
@@ -687,7 +668,6 @@ export class Gunman extends Player {
         /* */
 
         this._wallRunAnimation.player = this;
-        this._wallRunAnimation.spritePlayer = this._spritePlayer;
         this._applyTiming(this._wallRunAnimation, "WallRun");
         this._wallRunAnimation.start = function ()
         {
@@ -727,7 +707,6 @@ export class Gunman extends Player {
         }
 
         this._wallRunFlipAnimation.player = this;
-        this._wallRunFlipAnimation.spritePlayer = this._spritePlayer;
         this._applyTiming(this._wallRunFlipAnimation, "WallRunFlip");
         this._wallRunFlipAnimation.start = function ()
         {
@@ -774,7 +753,6 @@ export class Gunman extends Player {
         /* Lean-back dodge: grounded down + dash leans back on the spot, invulnerable for LEAN_INVULNERABLE_TICKS, then
            rises for LEAN_RECOVERY_TICKS, hittable. Shares the dash cooldown. Plays the idle cells until its own art exists. */
         this._leanBackAnimation.player = this;
-        this._leanBackAnimation.spritePlayer = this._spritePlayer;
         this._applyTiming(this._leanBackAnimation, "LeanBack");
         this._leanBackAnimation.start = function () {
             this.playAnimation();

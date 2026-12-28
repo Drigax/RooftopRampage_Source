@@ -1,6 +1,7 @@
 import { AudioEngineV2, StaticSound } from "@babylonjs/core/AudioV2"
+import { FighterSheet } from "./fighterSprite"
+import { GUNMAN_ANIMATIONS } from "./animationData"
 import { FreeCamera, TargetCamera } from "@babylonjs/core/Cameras"
-import { SpriteManager } from "@babylonjs/core/Sprites"
 import { Texture } from "@babylonjs/core/Materials/Textures"
 import { SceneLoader } from "@babylonjs/core/Loading"
 import { DeviceSource, DeviceSourceManager, DeviceType } from "@babylonjs/core/DeviceInput";
@@ -667,11 +668,10 @@ export class Game {
         });
     }
 
+    /* Loads the gunman's index sheet, which every fighter's sprite and the character select portraits draw from. */
     private loadCharacterAssets() : Promise<any> {
-        /* Capacity for every player, so both players can share a palette. */
-        Player.paletteSpriteManagers = ["./Sprites/Fighter1.png", "./Sprites/Fighter2.png"].map((url, palette) =>
-            new SpriteManager("GunmanPalette" + palette + "SpriteManager", url, this._maxPlayers, {width: 32, height: 32}, this.gameScene, 0.01, Texture.NEAREST_SAMPLINGMODE));
-        return Promise.resolve();
+        const manifest = GUNMAN_ANIMATIONS.sprites;
+        return FighterSheet.load("./Sprites/" + manifest.sheet + ".png", manifest, this.gameScene);
     }
 
     /* Starts a session at character select, with players on the first HUMAN_COUNT device groups (sessionDeviceGroups)

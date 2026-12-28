@@ -67,7 +67,11 @@ module.exports = (env, argv) => ({
             inject: true,
             template: path.resolve(appDirectory, "public/index.html"),
             inject: 'body',
-            scriptLoading: 'blocking'
+            scriptLoading: 'blocking',
+            /* The How to Play cards color the gunman's index sheet with the palettes from his sprite manifest. */
+            templateParameters: {
+                gunmanSprites: JSON.stringify((({ sheet, palettes }) => ({ sheet, palettes }))(require('./src/data/gunman.sprites.json')))
+            }
         }),
     ],
     mode: "development",

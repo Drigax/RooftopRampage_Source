@@ -21,7 +21,7 @@
  * Fails (exit 1) on a page error, a failed or 4xx/5xx request, a console error, a sound that fails to
  * load, a step that leaves the canvas unchanged, a SOUND switch that is off after the first key press, a one-player
  * session other than player 1 in palette 1 against a CPU player 2 in palette 0 with no score, fighters not drawn from
- * their session palette's sheet, a stock, getup, game-end
+ * the gunman's sheet in their session palettes, a stock, getup, game-end
  * or post-game state other than the expected one, a renderer
  * other than the one requested, or a request to cdn.babylonjs.com (Babylon's runtime GLSL-to-WGSL translators).
  * Headless Chromium starts audio without a user gesture, so gesture unlocking itself needs a real browser.
@@ -199,11 +199,11 @@ function emulateGamepad(presentAtLoad) {
         }
         /* Let the match intro settle so the play check measures player movement. */
         await page.waitForTimeout(2000);
-        /* Both fighters are drawn: each sprite visible, standing on its player's simulation position, from its session palette's sheet. */
+        /* Both fighters are drawn: each sprite visible, standing on its player's simulation position, from the gunman's sheet in its session palette. */
         const views = await page.evaluate(() => ({ views: window.rooftopRampage.debug.getPlayerViews(), state: window.rooftopRampage.getMatchState() }));
         const drawn = views.views.length === 2 && views.views.every((v, i) => v.visible && Math.abs(v.x - views.state.players[i].x) < 0.001
-            && v.sheet === `GunmanPalette${sessionPlayers[i].palette}SpriteManager`);
-        console.log(`${scenario}, fighters drawn: ${drawn ? "ok" : "FAILED"} ${JSON.stringify(views.views.map((v) => ({ visible: v.visible, x: v.x, y: v.y, sheet: v.sheet })))}`);
+            && v.sheet === "Fighter" && v.spritePalette === sessionPlayers[i].palette);
+        console.log(`${scenario}, fighters drawn: ${drawn ? "ok" : "FAILED"} ${JSON.stringify(views.views.map((v) => ({ visible: v.visible, x: v.x, y: v.y, sheet: v.sheet, palette: v.spritePalette })))}`);
         if (!drawn) fail(`fighters: expected both sprites visible at their players' positions in their session palettes, got ${JSON.stringify(views)}`);
         const match = await shot(name("3-match"));
 

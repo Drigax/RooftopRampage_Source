@@ -4,7 +4,7 @@ import { Observer } from "@babylonjs/core/Misc/observable";
 import { Color3, Vector3 } from "@babylonjs/core/Maths";
 import { TransformNode, Mesh, MeshBuilder } from "@babylonjs/core/Meshes";
 import { Observable } from "@babylonjs/core/Misc"
-import { Sprite, SpriteManager } from "@babylonjs/core/Sprites"
+import { FighterSheet, FighterSprite } from "./fighterSprite"
 import { DeviceSource, DeviceType, DualShockInput, SwitchInput, XboxInput} from "@babylonjs/core/DeviceInput";
 import { DualShockButton } from "@babylonjs/core/Gamepads/dualShockGamepad";
 import { Game } from "./game"
@@ -17,7 +17,6 @@ import { AnimationData, GUNMAN_ANIMATIONS, TimedState } from "./animationData";
 
 class AnimationStateBase {
     player: Player;
-    spritePlayer: Sprite;
     from: number; /* what "frame" on our spritesheet does this start at? */
     to: number; /* what "frame" on our spritesheet does this end at? */
     speed: number; /* how long in ms is each frame of this animation? */
@@ -195,7 +194,6 @@ export abstract class Player implements IDisposable {
     protected _initialized = false;
 
     /* The gunman's sprite sheets, indexed by palette. */
-    public static paletteSpriteManagers: SpriteManager[] = [];
     protected _palette: number;
 
     /* Simulation position; the transform node only places the sprite. */
@@ -329,7 +327,7 @@ export abstract class Player implements IDisposable {
     protected _wallJumpSpeedSlowdownRate: number = 25;
 
     /* Animation variables */
-    protected _spritePlayer: Sprite;
+    protected _spritePlayer: FighterSprite;
     /* Simulated sprite animator, stepping frames by the same rules as Babylon's Sprite.playAnimation. */
     protected _animFrame = 0;
     protected _animFrom = 0;
@@ -433,7 +431,6 @@ export abstract class Player implements IDisposable {
 
         /* idle frame data and state logic */
         this._idleAnimation.player = this;
-        this._idleAnimation.spritePlayer = this._spritePlayer;
         this._applyTiming(this._idleAnimation, "Idle");
         this._idleAnimation.start = function () {
             this.playAnimation();
@@ -450,7 +447,6 @@ export abstract class Player implements IDisposable {
 
         /* running animation frame data and state logic */
         this._runAnimation.player = this;
-        this._runAnimation.spritePlayer = this._spritePlayer;
         this._applyTiming(this._runAnimation, "Run");
         this._runAnimation.start = function () {
             this.playAnimation();
@@ -472,7 +468,6 @@ export abstract class Player implements IDisposable {
 
         /* Jump animation frame data and state logic */
         this._jumpAnimation.player = this;
-        this._jumpAnimation.spritePlayer = this._spritePlayer;
         this._applyTiming(this._jumpAnimation, "Jump");
         this._jumpAnimation.start = function () {
             this.playAnimation();
@@ -502,7 +497,6 @@ export abstract class Player implements IDisposable {
 
         /* Fall animation frame data and state logic */
         this._fallAnimation.player = this;
-        this._fallAnimation.spritePlayer = this._spritePlayer;
         this._applyTiming(this._fallAnimation, "Fall");
         this._fallAnimation.start = function () {
             this.playAnimation();
@@ -519,7 +513,6 @@ export abstract class Player implements IDisposable {
 
         /* dash animation frame data and state logic */
         this._dashAnimation.player = this;
-        this._dashAnimation.spritePlayer = this._spritePlayer;
         this._applyTiming(this._dashAnimation, "Dash");
         this._dashAnimation.start = function () {
             this.playAnimation();
@@ -567,7 +560,6 @@ export abstract class Player implements IDisposable {
 
 
         this._hitAnimation.player = this;
-        this._hitAnimation.spritePlayer = this._spritePlayer;
         this._applyTiming(this._hitAnimation, "Hit");
         this._hitAnimation.start = function()
         {
@@ -590,7 +582,6 @@ export abstract class Player implements IDisposable {
         }
 
         this._dieAnimation.player = this;
-        this._dieAnimation.spritePlayer = this._spritePlayer;
         this._applyTiming(this._dieAnimation, "Die");
         this._dieAnimation.start = function()
         {
@@ -610,7 +601,6 @@ export abstract class Player implements IDisposable {
            while they cannot be hit, and leaves them at least GETUP_MIN_SEPARATION away. The player cannot be hit during it.
            The animation reuses the launcher's frames until the getup has its own. */
         this._getupAttack.player = this;
-        this._getupAttack.spritePlayer = this._spritePlayer;
         this._applyTiming(this._getupAttack, "Getup");
         this._getupAttack.start = () => {
             this._getupAttack.playAnimation();
@@ -639,6 +629,16 @@ export abstract class Player implements IDisposable {
         this._setupKit();
 
         return Promise.resolve();
+    }
+
+    /* The index sheet the fighter's sprite draws from: the one its sprite manifest names. */
+    protected _fighterSheet(): FighterSheet {
+        const name = this._animationData().sprites.sheet;
+        const sheet = FighterSheet.get(name);
+        if (!sheet) {
+            throw new Error(`sprite sheet ${name} is not loaded`);
+        }
+        return sheet;
     }
 
     /* The sprite manifest and timing data the shared states and the kit's states read; the gunman's sheet by default. */
@@ -723,8 +723,7 @@ export abstract class Player implements IDisposable {
     }
 
     protected _setupSpritePlayer(): void{
-        const spriteManager = Player.paletteSpriteManagers[this._palette] || Player.paletteSpriteManagers[0];
-        this._spritePlayer = new Sprite("Player_" + this._playerIndex + "_CharacterSprite", spriteManager);
+        this._spritePlayer = new FighterSprite("Player_" + this._playerIndex + "_CharacterSprite", this._fighterSheet(), this._palette, this._scene);
 
         this._renderObservers.push(this._scene.onBeforeRenderObservable.add(() => {
             /* The sprite stands at the simulation position plus its offset; the transform follows for anything parented to it. */
@@ -1504,28 +1503,24 @@ export abstract class Player implements IDisposable {
         return this._playerIndex;
     }
 
-    /* Shows the player in PALETTE, replacing the sprite when the palette changes. Presentation only. */
+    /* Shows the player in PALETTE. Presentation only. */
     public setPalette(palette: number): void {
         if (palette === this._palette) {
             return;
         }
         this._palette = palette;
-        const visible = this._spritePlayer.isVisible;
-        this._spritePlayer.dispose();
-        const spriteManager = Player.paletteSpriteManagers[palette] || Player.paletteSpriteManagers[0];
-        this._spritePlayer = new Sprite("Player_" + this._playerIndex + "_CharacterSprite", spriteManager);
-        this._spritePlayer.isVisible = visible;
+        this._spritePlayer.palette = palette;
     }
 
-    /* The sprite as drawn: visibility, world position, frame, palette, and how many sprites its manager holds. */
+    /* The sprite as drawn: visibility, world position, frame, sheet and palette. */
     public getViewState() {
         const s = this._spritePlayer;
         return { visible: s.isVisible, x: s.position.x, y: s.position.y, z: s.position.z, cell: s.cellIndex, simFrame: this._animFrame,
             grounded: this._grounded, simX: this._position.x, simY: this._position.y, inHitstun: this._currentAnimation === this._hitAnimation,
             armored: this.hasSuperArmor(), tint: [s.color.r, s.color.g, s.color.b],
             knockback: { x: this._knockbackDirection.x, y: this._knockbackDirection.y },
-            projectiles: this._projectiles.map((p) => ({ x: p.position.x, y: p.position.y })), palette: this._palette, sheet: s.manager.name,
-            spriteMirrored: s.invertU, managerSprites: s.manager.sprites.length, managerSpriteVisible: s.manager.sprites.indexOf(s) >= 0, size: s.width + "x" + s.height, ...this._kitViewState() };
+            projectiles: this._projectiles.map((p) => ({ x: p.position.x, y: p.position.y })), palette: this._palette, sheet: s.sheet.name,
+            spritePalette: s.palette, flash: [s.flash.r, s.flash.g, s.flash.b, s.flash.a], spriteMirrored: s.invertU, size: s.width + "x" + s.height, ...this._kitViewState() };
     }
 
     /* Shows or hides the player's sprite. Presentation only. */

@@ -1,4 +1,6 @@
 import { AdvancedDynamicTexture, Grid, Image, Rectangle, TextBlock, Control } from "@babylonjs/gui";
+import { FighterSheet } from "./fighterSprite"
+import { GUNMAN_ANIMATIONS } from "./animationData"
 import { PLAYER_COLORS } from "./effects";
 import { Session, CHARACTERS, Character, LEVELS } from "./session";
 import { SelectionMenu } from "./selectionMenu";
@@ -61,13 +63,14 @@ function fighterIcon(name: string, size: string): Image {
     return icon;
 }
 
-/* The sprite sheet for CHARACTER in PALETTE. The gunman has sheets; the greybox kits draw as their mannequins;
-   locked characters show the gunman's first sheet darkened. */
+/* The sprite sheet for CHARACTER in PALETTE. The gunman's is his index sheet colored with the palette; the greybox
+   kits draw as their mannequins; locked characters show the gunman's first palette darkened. */
 function fighterSheet(character: Character, palette: number): string {
     if (character === Character.BladeDancer || character === Character.Bowyer) {
         return mannequinSheet(character, palette);
     }
-    return "./Sprites/Fighter" + (character === Character.Gunman ? palette + 1 : 1) + ".png";
+    const sheet = FighterSheet.get(GUNMAN_ANIMATIONS.sprites.sheet);
+    return sheet ? sheet.coloredSheetUrl(character === Character.Gunman ? palette : 0) : "";
 }
 
 const mannequinSheets = new Map<string, string>();
@@ -296,7 +299,6 @@ export class CharacterSelectScreen extends MenuScreen {
             const tileLayout = grid("CharacterTileGrid" + option, [0.7, 0.3], [1]);
             tile.addControl(tileLayout);
             const icon = fighterIcon("CharacterTileIcon" + option, "80%");
-            icon.source = fighterSheet(option, 0);
             icon.alpha = character.playable ? 1 : 0.25;
             tileLayout.addControl(icon, 0, 0);
             tileLayout.addControl(label("CharacterTileName" + option, 10, character.name + (!character.playable ? "\nLOCKED" : character.testing ? "\nTESTING" : "")), 1, 0);
@@ -327,6 +329,8 @@ export class CharacterSelectScreen extends MenuScreen {
 
     show(menu: CharacterSelectMenu): void {
         this.resetBounce(menu);
+        /* The screen is built before the gunman's sheet loads, so the tiles take their sheets each time it shows. */
+        this._tileIcons.forEach((icon, option) => icon.source = fighterSheet(option, 0));
     }
 
     /* CPU marks players whose choice the CPU makes. */
